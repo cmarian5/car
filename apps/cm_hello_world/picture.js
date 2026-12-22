@@ -88,4 +88,4 @@ async function load(url, get) {
     return Object.assign(p, { kb: Math.ceil(file.length / 1024), loadMs: t1 - t0, decodeMs: Date.now() - t1 });
 }
 
-module.exports = { PICTURE, load, decode };
+module.exports = { PICTURE, load, decode, download };

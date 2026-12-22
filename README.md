@@ -5,7 +5,8 @@ Unofficial apps for BMW iDrive 7 head units (MGU), installed with the
 
 | App | What it does |
 |---|---|
-| Hello World (`cm_hello_world`) | Test app: live car data, and tests for the controller, touch, sound, microphone access, storage, internet, API GET / POST and a picture from the web, with the results as a QR code. Sends nothing to the car's control units; plays a test tone and goes online only when you press the button. |
+| Hello World (`cm_hello_world`) | Test app: live car data, and tests for the controller, touch, sound, microphone access, storage, internet, API GET / POST, a picture and a live camera from the web, and the instrument cluster, with the results as a QR code. Sends nothing to the car's control units; plays a test tone and goes online only when you press the button. |
+| Fuel (`cm_fuel`) | Litres in the tank, on its page and as a home screen widget. Each refill of 3 L or more is noted by itself; enter the pump's litres to compare it with what the car measured, per petrol station. Starts with the car. Only reads values the car publishes. |
 
 ## Install
 
@@ -19,18 +20,44 @@ on the head unit (`live-data.csv`, at most two files of 1 MB). Nothing of it is 
 **Settings > Record live data**, or press **Delete** on the Data page. The API tests send a fixed message to
 `postman-echo.com`.
 
+## GPS
+
+**System > Find GPS** lists the services on the head unit that may know where the car is. It reads service names only,
+never the position, and adds them to the report.
+
 ## Picture from the web
 
 The Picture page loads [web/picture.png](web/picture.png) from this repository. Replace that file with your own PNG
 (8 bit, not interlaced, at most 1024 pixels a side) and press **Load again**; the app needs no update. GitHub may
 serve the old file for about 5 minutes.
 
+## Live camera
+
+The Picture page's **Live camera** plays the MJPEG stream whose address is in [web/camera.txt](web/camera.txt), now the
+public webcam of the town of Schwäbisch Hall. Put another MJPEG address there (http or https, at most 1024 pixels a
+side); no app update needed. This repository is public: no address with a password in it. The camera stops when you
+leave the page or drive off.
+
+## Cluster
+
+**Show on cluster** draws a dial and the picture in the map area of the instrument cluster, only while the car stands
+still and the page is open. It needs the *Cluster renderer* from the Store (it comes with *Maps on cluster*) and, in the
+car, **Instrument cluster > Central display area > Map view**.
+
+## How exact is Fuel?
+
+The car gives its tank level in whole litres, so one refill can be 1 L off by rounding alone, and the gauge has an error
+of its own. That is a lot on 5 L and little on 50 L. Many full refills, and one station against another, say much more
+than a single small one. It cannot prove that a pump is wrong. The refills are kept on the head unit (`fuel.json`).
+The station names are in `apps/cm_fuel/stations.js`.
+
 ## Credits
 
 `kit/` comes from [idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps) by cauliflowermossgrape
 (MIT, see `kit/LICENSE`). The test tone follows the player calls of
-[Beem-Net](https://github.com/waliworld/Beem-Net) (MIT, Leon Pllana). Fonts keep their own licenses.
+[Beem-Net](https://github.com/waliworld/Beem-Net) (MIT, Leon Pllana). `cluster_render_client.js` is from
+[idrive-apps](https://github.com/robertnisipeanu/idrive-apps) by Robert Nisipeanu (MPL-2.0, see `LICENSES/MPL-2.0.txt`). Fonts keep their own licenses.
 
 ## Tests
 
-`node tests/test_hello_world.js`
+`node tests/test_hello_world.js` and `node tests/test_fuel.js`

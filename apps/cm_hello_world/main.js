@@ -11,12 +11,14 @@ const sound = require('./sound');
 const probe = require('./probe');
 const Recorder = require('./recorder');
 const picture = require('./picture');
+const { Live } = require('./live');
+const cluster = require('./cluster');
 const { setImage, dropImage } = require('./kit/record');
 
-const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Microphone', 'System', 'Picture', 'Report'];
-const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', storage: 'Storage', internet: 'Internet', get: 'API GET', post: 'API POST', picture: 'Picture' };
+const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Microphone', 'System', 'Picture', 'Cluster', 'Report'];
+const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', gps: 'GPS services', storage: 'Storage', internet: 'Internet', get: 'API GET', post: 'API POST', picture: 'Picture', live: 'Live camera', cluster: 'Cluster' };
 const PAD = { x: 1090, y: 120, w: 466, h: 340 };
-const QR_VERSION = 20, SHOWN = 12;     // report lines on the page; the code holds the rest too
+const PICTURE = 6, CLUSTER = 7, QR_VERSION = 20, SHOWN = 15;     // report lines on the page; the code holds the rest too
 
 mgu.run({
     async start(ctx) {
@@ -28,7 +30,7 @@ mgu.run({
         const recording = () => ctx.settings.get('record') !== false;
         // live values once a second while the app runs, its screen shown or not
         setInterval(() => { if (recording()) recorder.add(car.data(), Date.now()); else recorder.flush(); }, 1000);
-        let page = 0, hellos = 0, busy = null, finger = null, names = [], mics = [], services = [], code = { text: null, q: null }, pic = null;
+        let page = 0, hellos = 0, busy = null, finger = null, names = [], mics = [], services = [], gpsNames = [], code = { text: null, q: null }, pic = null, frame = null, face = null;
         const results = {};     // test -> { ok: true | false | null (unsure), text }
 
         const set = (id, ok, text) => {
@@ -65,6 +67,13 @@ mgu.run({
             c.names.forEach((n) => log.info('audio service ' + n));
             set('catalog', true, c.names.length + ' of ' + c.total + ' are about sound or speech');
         });
+        const gps = run('gps', async () => {
+            const c = probe.places(path.join(ctx.dataDir, 'gps-interfaces.json'));
+            gpsNames = c.list.map((s) => s.name.replace(/^de\.bmw\./, '') + (s.members.length ? ' (' + s.members.join(', ') + ')' : ''));
+            gpsNames.forEach((n) => log.info('gps service ' + n));
+            const n = c.list.filter((s) => s.members.length).length;
+            set('gps', n ? true : null, c.list.length + ' of ' + c.total + ' found, ' + n + ' name a position');
+        });
         const storage = run('storage', async () => { probe.storage(ctx.dataDir); set('storage', true, 'saved and read back'); });
         const internet = run('internet', async () => { set('internet', true, 'online, ' + await probe.internet() + ' ms'); });
         const get = run('get', async () => { set('get', true, 'answer came back in ' + await probe.apiGet() + ' ms'); });
@@ -72,11 +81,40 @@ mgu.run({
 
         const show = run('picture', async () => {
             const p = await picture.load(), old = pic;
-            pic = { id: old ? old.id + 1 : 1, w: p.w, h: p.h };
+            live.stop('off');
+            pic = { id: old ? old.id + 1 : 1, w: p.w, h: p.h, data: p.data, t: Date.now() };
             setImage(pic.id, p.w, p.h, p.data);
             if (old) dropImage(old.id);
             set('picture', true, p.w + ' x ' + p.h + ', ' + p.kb + ' KB, loaded in ' + p.loadMs + ' ms, decoded in ' + p.decodeMs + ' ms');
         });
+
+        // the live camera and the cluster example: only on their page, on screen, and while the car stands still
+        const live = new Live({ log }), board = new cluster.Cluster(log);
+        const LIVE_IDS = [900001, 900002], FACE_ID = 900003;
+        const toggleLive = () => {
+            if (live.on) { live.stop('off'); return; }
+            if (parked.moving()) { set('live', false, 'only while the car stands still'); return; }
+            frame = null; delete results.live; live.start();
+        };
+        const toggleCluster = run('cluster', async () => {
+            if (board.on) { board.stop(); return; }
+            if (parked.moving()) { set('cluster', false, 'only while the car stands still'); return; }
+            let p = pic;
+            if (!p) { try { p = await picture.load(); } catch (e) { log.warn('cluster picture: ' + e.message); } }
+            if (page !== CLUSTER) return;
+            const cv = cluster.card(p);
+            face = { w: cv.w, h: cv.h }; setImage(FACE_ID, cv.w, cv.h, cv.d);
+            delete results.cluster; board.start(cv);
+        });
+        setInterval(() => {
+            const why = (i) => (page !== i || ui.isVisible('MAIN') === false ? 'off' : parked.moving() ? 'stopped: the car moves' : null);
+            if (live.on && why(PICTURE)) live.stop(why(PICTURE));
+            if (board.on && why(CLUSTER)) board.stop(why(CLUSTER));
+            if (board.on && board.shown && !results.cluster) set('cluster', null, 'sent and shown, says the cluster');
+        }, 250);
+        /** The engine's rpm; with the engine off the needle sweeps, so there is something to see. */
+        const dialRpm = () => { const d = car.data(); return d.rpm > 0 ? d.rpm : 3500 - 3000 * Math.cos(Date.now() / 1500); };
+        setInterval(() => { if (board.on) board.update(dialRpm()); }, 100);
 
         signals.watch('de.bmw.infotainment.controlelements.FrontCCU', '1', {
             statusRotaryEncoderState: (v) => inputs.knob(v), statusPushButtonsState: (v) => inputs.pushButtons(v),
@@ -92,7 +130,7 @@ mgu.run({
         const open = (i) => { page = (i + TABS.length) % TABS.length; finger = null; };
         ctx.onTab(open);
         // the HMI's own buttons, for a unit without the GPU renderer: they run the page's first test
-        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, () => {}];
+        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, toggleCluster, () => {}];
         ui.onClick('BTN_RUN', () => MAIN_ACTION[page]());
         ui.onClick('BTN_PAGE', () => open(page + 1));
         ctx.hideButton('BTN_RUN');
@@ -102,6 +140,7 @@ mgu.run({
             'Live data: ' + recorder.count + ' samples, ' + Math.ceil(recorder.bytes() / 1024) + ' KB' + (recorder.error ? ', ' + recorder.error : ''),
             'Inputs: ' + (Inputs.LIST.filter((i) => inputs.seen[i[0]]).map((i) => i[1]).join(', ') || '-'),
             (() => { const s = probe.system(); return 'System: node ' + s.node + ', user ' + s.user + ', groups ' + s.groups.join(' ') + ', memory ' + s.app + '/' + s.free + '/' + s.total + ' MB'; })(),
+            gpsNames.length ? 'GPS: ' + gpsNames.join('; ') : [],
             mics.length ? 'Mics: ' + mics.join(', ') : [], services.length ? 'Services: ' + services.join(' ') : []);
 
         /* ---------- drawing ---------- */
@@ -177,27 +216,78 @@ mgu.run({
             (cv, t) => {
                 btn(cv, t, 60, 80, 300, 'Test storage', storage, 'storage');
                 btn(cv, t, 380, 80, 300, 'Test internet', internet, 'internet');
-                btn(cv, t, 800, 80, 300, 'API GET', get, 'get');
-                btn(cv, t, 1120, 80, 300, 'API POST', post, 'post');
+                btn(cv, t, 700, 80, 260, 'API GET', get, 'get');
+                btn(cv, t, 980, 80, 260, 'API POST', post, 'post');
+                btn(cv, t, 1260, 80, 280, 'Find GPS', gps, 'gps');
                 resultLine(cv, t, 'storage', 60, 210);
                 resultLine(cv, t, 'internet', 60, 266);
                 resultLine(cv, t, 'get', 800, 210);
                 resultLine(cv, t, 'post', 800, 266);
+                resultLine(cv, t, 'gps', 800, 322);
                 const s = probe.system(), g = ctx.display && ctx.display.gpuStats;
                 [['Node.js', s.node], ['App user', s.user === null ? '--' : s.user], ['App memory', s.app + ' MB'],
                     ['Free memory', s.free + ' of ' + s.total + ' MB'], ['Processor cores', s.cpus], ['Drawing', cv.own ? 'GPU' + (g && g.fps ? ', ' + Math.round(g.fps) + ' fps' : '') : 'software']]
                     .forEach((r, i) => {
-                        const x = 60 + (i % 2) * 740, y = 350 + Math.floor(i / 2) * 48;
+                        const x = 60 + (i % 2) * 740, y = 390 + Math.floor(i / 2) * 44;
                         cv.text(r[0], x, y, 26, t.dim); cv.text(String(r[1]), x + 260, y, 26, t.text);
                     });
             },
             (cv, t) => {
-                btn(cv, t, 60, 60, 300, pic ? 'Load again' : 'Load picture', show, 'picture', true);
-                resultLine(cv, t, 'picture', 390, 99);
+                btn(cv, t, 60, 50, 300, pic ? 'Load again' : 'Load picture', show, 'picture', !live.on);
+                G.button(cv, t, 380, 50, 300, 60, live.on ? 'Stop live camera' : 'Live camera', toggleLive, { key: 'live', primary: live.on });
+                if (live.on) {
+                    const p = live.picture();
+                    if (p) {
+                        // two ids in turn: a frame that shows a new picture is a new frame
+                        const id = frame && frame.id === LIVE_IDS[0] ? LIVE_IDS[1] : LIVE_IDS[0];
+                        setImage(id, p.w, p.h, p.data); frame = { id, w: p.w, h: p.h };
+                        if (!results.live) set('live', true, p.w + ' x ' + p.h);
+                    }
+                    const s = live.stats(), ok = s.state === 'live', x = 60, w = 370;
+                    cv.circle(720, 81, 9, ok ? '#ef2b2d' : t.warn);
+                    cv.text(ok ? 'LIVE' : s.state === 'connecting' ? 'Connecting...' : s.state, 742, 90, 26, t.text, { font: 'bold' });
+                    [['Shown', s.shown.toFixed(1) + ' fps'], ['From the camera', s.received.toFixed(1) + ' fps'], ['Skipped', String(s.dropped)], ['Size', s.w ? s.w + ' x ' + s.h : '--'],
+                        ['Decoding', s.decodeMs ? Math.round(s.decodeMs) + ' ms' : '--'], ['Speed', Math.round(s.kbs) + ' KB/s'], ['Data used', s.mb.toFixed(1) + ' MB'],
+                        ['Running', Math.floor(s.seconds / 60) + ':' + ('0' + s.seconds % 60).slice(-2)]].forEach((r, i) => {
+                        const y = 172 + i * 44;
+                        cv.text(r[0], x, y, 24, t.dim); cv.text(r[1], x + w, y, 26, t.text, { align: 'right', font: 'bold' });
+                        if (i < 7) cv.fillRect(x, y + 14, w, 1, t.track);
+                    });
+                    const b = { x: 480, y: 130, w: 1060, h: 375 };
+                    if (!frame) { cv.roundRect(b.x, b.y, b.w, b.h, 12, t.track); return; }
+                    const k = Math.min(b.w / frame.w, b.h / frame.h), fw = frame.w * k, fh = frame.h * k;
+                    cv.image(frame.id, b.x + (b.w - fw) / 2, b.y + (b.h - fh) / 2, fw, fh, 12);
+                    return;
+                }
+                resultLine(cv, t, results.live && live.t0 > (pic ? pic.t : 0) ? 'live' : 'picture', 710, 89);
                 const box = { x: 60, y: 140, w: 1480, h: 360 };
                 if (!pic) { cv.roundRect(box.x, box.y, box.w, box.h, 12, t.track); return; }
                 const k = Math.min(box.w / pic.w, box.h / pic.h), w = pic.w * k, h = pic.h * k;
                 cv.image(pic.id, box.x + (box.w - w) / 2, box.y + (box.h - h) / 2, w, h, 12);
+            },
+            (cv, t) => {
+                btn(cv, t, 60, 50, 340, board.on ? 'Remove from cluster' : 'Show on cluster', toggleCluster, 'cluster', !board.on);
+                const said = !board.on && results.cluster && !results.cluster.ok ? results.cluster.text : board.state;
+                cv.circle(440, 81, 9, board.shown ? '#3ecf6b' : board.on ? t.warn : t.dim);
+                cv.text(busy === 'cluster' ? 'Preparing...' : said === 'off' ? 'Off' : said.charAt(0).toUpperCase() + said.slice(1), 464, 90, 26, t.text);
+                if (board.shown && results.cluster && results.cluster.ok === null) {
+                    cv.text('Do you see it?', 1080, 90, 26, t.dim);
+                    btn(cv, t, 1270, 50, 130, 'Yes', () => set('cluster', true, 'seen in the car'), 'cyes');
+                    btn(cv, t, 1415, 50, 130, 'No', () => set('cluster', false, 'accepted, but not seen'), 'cno');
+                }
+                const x = (1600 - cluster.W) / 2, y = 150;
+                if (!face || !board.on) {
+                    cv.roundRect(x, y, cluster.W, cluster.H, 24, t.track);
+                    cv.text('A dial and a picture in the middle of the cluster', 800, y + 140, 26, t.text, { align: 'center' });
+                    cv.text('In the car: Instrument cluster > Central display area > Map view', 800, y + 182, 24, t.dim, { align: 'center' });
+                    return;
+                }
+                const rpm = dialRpm(), a = cluster.angle(rpm) * Math.PI / 180, cx = x + cluster.CX, cy = y + cluster.CY;
+                cv.image(FACE_ID, x, y, cluster.W, cluster.H);
+                cv.line(cx - Math.sin(a) * 14, cy + Math.cos(a) * 14, cx + Math.sin(a) * 88, cy - Math.cos(a) * 88, 6, '#ff5a5f');
+                cv.circle(cx, cy, 12, '#f4f7fb');
+                cv.text(String(Math.round(rpm / 50) * 50), cx, y + 238, 36, '#f4f7fb', { align: 'center', font: 'num' });
+                cv.text('Preview', 800, y + cluster.H + 34, 22, t.dim, { align: 'center' });
             },
             (cv, t) => {
                 const lines = report(), text = lines.filter((l) => !/^(System|Live data):/.test(l)).join('\n');
@@ -219,7 +309,7 @@ mgu.run({
                     }
                 }
                 cv.text('Scan with your phone to copy the results', 540, 110, 28, t.text, { font: 'bold' });
-                lines.slice(1, SHOWN).forEach((l, i) => cv.text(l.length > 78 ? l.slice(0, 75) + '...' : l, 540, 156 + i * 35, 22, t.dim));
+                lines.slice(1, SHOWN).forEach((l, i) => cv.text(l.length > 78 ? l.slice(0, 75) + '...' : l, 540, 148 + i * 29, 21, t.dim));
             },
         ];
         ctx.loop('MAIN', 10, () => {

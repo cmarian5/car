@@ -35,6 +35,26 @@ function interfaces(out, file) {
     return { total: Object.keys(all).length, names: Object.keys(found) };
 }
 
+/**
+ * The unit's interfaces that may know where the car is, with the fields, methods and events that name a position;
+ * saved to `out` in full. Reads names only, never a position.
+ */
+const PLACE = /gnss|gps|navigation|geoposition|geolocation|(vehicle|car|current|map)_?(position|location)|positioning/i;
+const PLACE_MEMBER = /gnss|gps|latitude|coordinate|geo_?(pos|loc)|(vehicle|car|own|matched)_?(position|location)/i;
+function places(out, file) {
+    const text = read(file || CATALOG);
+    if (text === null) throw new Error('the catalog is not readable for apps');
+    const all = JSON.parse(text).interfaces || {}, found = {}, list = [];
+    Object.keys(all).sort().forEach((n) => {
+        const d = all[n] || {}, members = [].concat.apply([], ['fields', 'methods', 'events'].map((k) => (Array.isArray(d[k]) ? d[k].map((m) => String(m && m.name)) : Object.keys(d[k] || {})))).filter((m) => PLACE_MEMBER.test(m));
+        if (!members.length && !PLACE.test(n)) return;
+        found[n] = d; list.push({ name: n, members });
+    });
+    if (out) fs.writeFileSync(out, JSON.stringify(found, null, 1));
+    list.sort((a, b) => (b.members.length > 0) - (a.members.length > 0) || (a.name < b.name ? -1 : 1));
+    return { total: Object.keys(all).length, list };
+}
+
 function storage(dir) {
     const f = path.join(dir, 'storage-test.txt'), want = 'test ' + Date.now();
     try {
@@ -103,4 +123,4 @@ function system() {
     };
 }
 
-module.exports = { microphones, interfaces, storage, internet, api, apiGet, apiPost, system };
+module.exports = { microphones, interfaces, places, storage, internet, api, apiGet, apiPost, system };

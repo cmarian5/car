@@ -73,6 +73,13 @@ const tests = {
         fs.writeFileSync(path.join(r, 'dev/snd/pcmC0D2c'), '');
         assert.deepStrictEqual(probe.microphones(r), { tool: false, list: [{ dev: 'pcmC0D2c', name: 'Mic In', open: true }, { dev: 'pcmC1D0c', name: 'Both', open: false }] });
     },
+    'places: services that may know the car position': () => {
+        const f = path.join(tmp, 'places.json'), out = path.join(tmp, 'places-out.json');
+        fs.writeFileSync(f, JSON.stringify({ interfaces: { 'a.navigation.Route': { fields: { state: {} }, events: [{ name: 'turn' }] }, 'a.vehicle.CDS': { fields: { statusGPSPosition: {}, rpm: {} } }, 'a.SeatPosition': { fields: { position: {} } }, 'a.Player': { methods: { setCurrentItemPosition: {} } } } }));
+        assert.deepStrictEqual(probe.places(out, f), { total: 4, list: [{ name: 'a.vehicle.CDS', members: ['statusGPSPosition'] }, { name: 'a.navigation.Route', members: [] }] });
+        assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(out, 'utf8'))), ['a.navigation.Route', 'a.vehicle.CDS']);
+        assert.throws(() => probe.places(null, path.join(tmp, 'missing')), /not readable/);
+    },
     'interfaces keeps the audio ones': () => {
         const f = path.join(tmp, 'cat.json'), out = path.join(tmp, 'out.json');
         fs.writeFileSync(f, JSON.stringify({ interfaces: { 'a.CDS': {}, 'a.mediaplayer.MediaPlayer': { methods: {} }, 'org.am.X': {} } }));
@@ -163,6 +170,72 @@ const tests = {
         // what mgu-render/1 gets: x y w h radius id
         const w = Array.from(r.words()).slice(-7), f = Array.from(new Float32Array(new Uint32Array(w).buffer));
         assert.deepStrictEqual([w[0], f[1], f[2], f[3], f[4], f[5], w[6]], [18, 10, 10, 16, 8, 3, 1]);
+    },
+    'jpeg: a small picture, restart markers, damaged files': () => {
+        const Jpeg = require(path.join(A, 'jpeg')), f = fs.readFileSync(path.join(__dirname, 'colours.jpg')), j = new Jpeg(), p = j.decode(f);
+        const at = (x, y) => Array.from(p.data.slice((y * p.w + x) * 4, (y * p.w + x) * 4 + 4));
+        assert.deepStrictEqual([p.w, p.h], [50, 34]);
+        [[8, 8, [255, 0, 0]], [40, 8, [0, 255, 0]], [8, 28, [0, 0, 255]], [40, 28, [255, 255, 255]]].forEach((c) => c[2].concat(255).forEach((v, i) => assert(Math.abs(at(c[0], c[1])[i] - v) < 8, c + ' got ' + at(c[0], c[1]))));
+        assert.notStrictEqual(j.decode(f).data, p.data);
+        const threw = (b) => { try { new Jpeg().decode(b); return false; } catch (e) { assert(/^JPEG/.test(e.message), e.stack); return true; } };
+        assert(threw(Buffer.from('<html>'))); assert(threw(f.slice(0, 200))); assert(threw(f.slice(0, f.length - 300)));
+        // any damage gives a picture or an error, never a hang or another kind of error
+        for (let i = 2; i < f.length; i += 3) { const b = Buffer.from(f); b[i] ^= 0x5a; threw(b); }
+    },
+    'live camera: pictures, figures, a lost connection, stop': async () => {
+        const { Live } = require(path.join(A, 'live')), jpg = fs.readFileSync(path.join(__dirname, 'colours.jpg')), socks = [];
+        let open = 0;
+        const srv = http.createServer((q, r) => {
+            open++; r.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=xx' });
+            const head = q.url === '/len' ? 'Content-Type: image/jpeg\r\nContent-Length: ' + jpg.length : 'Content-Type: image/jpeg';
+            const all = Buffer.concat([].concat.apply([], [0, 1, 2].map(() => [Buffer.from('--xx\r\n' + head + '\r\n\r\n'), jpg, Buffer.from('\r\n')])).concat(Buffer.from('--xx\r\n')));
+            for (let i = 0; i < all.length; i += 700) r.write(all.slice(i, i + 700));
+            r.on('close', () => open--); socks.push(r);
+        });
+        await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+        const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+        for (const u of ['/len', '/none']) {
+            const l = new Live({ address: async () => 'http://127.0.0.1:' + srv.address().port + u });
+            l.start(); await wait(200);
+            const p = l.picture(), s = l.stats();
+            assert.deepStrictEqual([p.w, p.h, s.state, s.dropped, Math.round(s.received), Math.round(s.shown)], [50, 34, 'live', 2, 3, 1]);
+            assert.strictEqual(l.picture(), null);
+            socks[socks.length - 1].destroy(); await wait(100);
+            assert(/connection lost|ECONNRESET|hang up/.test(l.stats().state), l.stats().state);
+            l.stop('off'); assert.strictEqual(l.stats().state, 'off');
+        }
+        const l = new Live({ address: async () => 'http://127.0.0.1:' + srv.address().port + '/len' });
+        l.start(); await wait(100); l.stop(); await wait(100); assert.strictEqual(open, 0);
+        await new Promise((ok) => srv.close(ok));
+    },
+    'cluster: the messages the renderer gets': async () => {
+        const Module = require('module'), was = Module._resolveFilename;      // ./kit is put beside the app by the build
+        Module._resolveFilename = function (r) { arguments[0] = r.indexOf('./kit/') === 0 ? path.join(__dirname, '..', 'kit', 'runtime', r.slice(6)) : r; return was.apply(this, arguments); };
+        const { Cluster, card } = require(path.join(A, 'cluster')), { ClusterRender } = require(path.join(A, 'cluster_render_client'));
+        Module._resolveFilename = was;
+        const sock = process.platform === 'win32' ? '\\\\.\\pipe\\cm-test-' + process.pid : path.join(tmp, 'cr.sock'), got = [];
+        let conn = null, gone = false;
+        const srv = require('net').createServer((s) => {
+            conn = s; let b = Buffer.alloc(0);
+            const send = (o) => { const j = Buffer.from(JSON.stringify(o)), h = Buffer.alloc(5); h.writeUInt32LE(j.length + 1, 0); h[4] = 0x4a; s.write(Buffer.concat([h, j])); };
+            conn.say = send;
+            s.on('error', () => {}); s.on('close', () => { gone = true; });
+            s.on('data', (d) => { b = Buffer.concat([b, d]);
+                while (b.length > 4 && b.length >= 4 + b.readUInt32LE(0)) { const n = b.readUInt32LE(0), body = b.slice(5, 4 + n); got.push(b[4] === 0x4a ? JSON.parse(body) : { op: 'pixels', ref: body.readUInt32LE(0), bytes: body.length - 14 - 8 * body.readUInt16LE(12) }); b = b.slice(4 + n);
+                    if (got[got.length - 1].op === 'hello') send({ ev: 'hello', proto: 1, backend: 'id7', targets: 'map:1088x480,panel:1920x720,hud:800x480' }); } });
+        });
+        await new Promise((ok) => srv.listen(sock, ok));
+        const c = new Cluster({ info() {}, warn() {} }, () => new ClusterRender('t', sock)), wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+        c.start(card(null)); await wait(150);
+        conn.say({ ev: 'target', target: 'map', state: 'shown' }); await wait(50);
+        assert(c.shown); c.update(4000); await wait(120); c.update(4005); c.update(8000); await wait(50);
+        const layers = got.filter((m) => m.op === 'layer');
+        assert.deepStrictEqual(layers.map((m) => [m.target, m.kind, m.x, m.y, m.w, m.h, m.z, m.contend, m.guide_hold]),
+            [['map', 'image', 164, 90, 760, 300, 0, 1, 0], ['map', 'image', 204, 130, 240, 240, 1, 1, 0], ['map', 'image', 264, 290, 120, 48, 2, 1, 0]]);
+        layers.forEach((m) => { assert(m.x >= 0 && m.x + m.w <= 1088 && m.y + m.h <= 480); assert.strictEqual(got.find((x) => x.op === 'pixels' && x.ref === m.ref).bytes, m.iw * m.ih * 4); });
+        assert.deepStrictEqual(got.filter((m) => m.op === 'set').map((m) => m.rotate), [0, 135]);
+        c.stop(); await wait(100); assert(gone); assert.strictEqual(c.state, 'off');
+        await new Promise((ok) => srv.close(ok));
     },
     'wheel and buttons': () => {
         const i = new Inputs();
