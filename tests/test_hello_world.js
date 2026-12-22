@@ -262,7 +262,7 @@ const tests = {
         await fails(new w.Web({ dir: tmp }).start('ftp://a.test/'), /start with http/);
         const html = '<body style="margin:0;background:#f00"><script>let n=0,on=0;ontouchstart=()=>{on=1};setInterval(()=>{n++;document.title=n;document.body.style.background=on?"#00f":n%2?"#f00":"#e00"},100)</script>';
         const srv = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html'); r.end(html); }); await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
-        const web = new w.Web({ dir: tmp }), seen = [], wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+        const web = new w.Web({ dir: tmp, sharp: false }), seen = [], wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
         const loop = setInterval(() => { const p = web.picture(); if (p) seen.push([p.w, p.h, p.data[4 * 5000], p.data[4 * 5000 + 2]]); }, 20);
         try {
             await web.start('http://127.0.0.1:' + srv.address().port + '/'); await wait(1500);
@@ -271,10 +271,40 @@ const tests = {
             web.touch(1, 500, 100); web.touch(3); await wait(700);
             const now = seen[seen.length - 1]; assert(now[2] < 40 && now[3] > 200, 'not touched: ' + now);
             assert.strictEqual(web.stats().state, 'live');
+            web.setSharp(true); await wait(1200);
+            const big = seen[seen.length - 1]; assert(big[0] === 1722 && Math.abs(big[1] - 437) <= 1, 'sharp: ' + big);
         } finally { clearInterval(loop); web.stop('off'); }
         await web.closed; assert.strictEqual(web.child, null);
         for (let i = 0; i < 20 && fs.existsSync(path.join(tmp, 'chromium')); i++) await wait(100);
         await new Promise((ok) => srv.close(ok));
+    },
+    'web page: a wide picture in two parts': () => {
+        const w = require(path.join(A, 'web')), W = 1722, H = 3, data = new Uint8ClampedArray(W * H * 4);
+        for (let i = 0; i < W * H; i++) { data[i * 4] = i % W & 255; data[i * 4 + 1] = i % W >> 8; data[i * 4 + 2] = i / W | 0; }
+        const p = w.tiles({ w: W, h: H, data }), at = (q, x, y) => Array.from(q.data.slice((y * q.w + x) * 4, (y * q.w + x) * 4 + 3));
+        assert.deepStrictEqual(p.map((q) => [q.x, q.w, q.h, q.data.length]), [[0, 861, 3, 10332], [861, 861, 3, 10332]]);
+        assert.deepStrictEqual([at(p[0], 860, 2), at(p[1], 0, 0), at(p[1], 860, 2)], [[92, 3, 2], [93, 3, 0], [185, 6, 2]]);
+        assert.notStrictEqual(w.tiles({ w: W, h: H, data })[0].data, p[0].data);
+        assert.strictEqual(w.tiles({ w: 1024, h: H, data }).length, 1);
+    },
+    'market: prices, history, errors, stop': async () => {
+        const { Market, LIST, money } = require(path.join(A, 'market')), asked = [], wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+        assert.deepStrictEqual([money(1234567.891, 2), money(999, 0), money(0.5, 4)], ['1,234,567.89', '999', '0.5000']);
+        let price = 100, bad = null;
+        const m = new Market({ ask: async (url) => {
+            asked.push(url); if (bad) return bad;
+            const pairs = /pair=([^&]+)/.exec(url)[1].split(','), result = {}, t = Math.floor(Date.now() / 1000);
+            pairs.forEach((p) => { result[p] = /OHLC/.test(url) ? [[t - 7200, '1', '1', '1', '90', '1', '1', 1], [t - 3600, '1', '1', '1', '95', '1', '1', 1]] : { c: [String(price), '1'], o: '80' }; });
+            return { status: 200, json: { error: [], result } };
+        } });
+        m.start(); await wait(1000);
+        assert(asked.every((u) => (/AAPLx/.test(u)) === /asset_class=tokenized_asset/.test(u)));
+        assert.deepStrictEqual(LIST.map((x, i) => m.price(i) && Math.round(m.price(i).change)), LIST.map(() => 25));
+        assert.deepStrictEqual(m.points().map((p) => [Math.round(p[0]), p[1]]), [[-2, 90], [-1, 95], [0, 100]]);
+        price = 99; await m._prices(); await m._prices(); assert.strictEqual(m.price(0).moved, -1);
+        bad = { status: 200, json: { error: ['EGeneral:Too many requests'] } }; m.select(4); await wait(700);
+        assert.strictEqual(m.error, 'EGeneral:Too many requests'); assert.strictEqual(m.points(), null); assert.strictEqual(m.price(0).last, 99);
+        m.stop(); const n = asked.length; await wait(700); assert.strictEqual(asked.length, n);
     },
     'wheel and buttons': () => {
         const i = new Inputs();

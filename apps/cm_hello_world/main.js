@@ -13,16 +13,17 @@ const probe = require('./probe');
 const Recorder = require('./recorder');
 const picture = require('./picture');
 const { Live } = require('./live');
-const { Web, W: WEB_W, H: WEB_H } = require('./web');
+const { Web, tiles, W: WEB_W, H: WEB_H } = require('./web');
+const { Market, LIST: MARKET, RANGES, money } = require('./market');
 const cluster = require('./cluster');
 const { setImage, dropImage } = require('./kit/record');
 
-const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Microphone', 'System', 'Picture', 'Web', 'Cluster', 'Report'];
-const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', gps: 'GPS services', storage: 'Storage', internet: 'Internet', get: 'API GET', post: 'API POST', picture: 'Picture', live: 'Live camera', web: 'Web page', cluster: 'Cluster' };
+const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Mic', 'System', 'Picture', 'Web', 'Markets', 'Cluster', 'Report'];
+const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', gps: 'GPS services', storage: 'Storage', internet: 'Internet', get: 'API GET', post: 'API POST', picture: 'Picture', live: 'Live camera', web: 'Web page', market: 'Market prices', cluster: 'Cluster' };
 const PAD = { x: 1090, y: 120, w: 466, h: 340 };
 const WEB_BOX = { x: 60, y: 130, w: 1480, h: 1480 * WEB_H / WEB_W };
 const WEB = 'https://raw.githubusercontent.com/cmarian5/car/main/web/';
-const PICTURE = 6, WEB_PAGE = 7, CLUSTER = 8, QR_VERSION = 20, SHOWN = 16;     // report lines on the page; the code holds the rest too
+const PICTURE = 6, WEB_PAGE = 7, MARKETS = 8, CLUSTER = 9, QR_VERSION = 20, SHOWN = 17;     // report lines on the page; the code holds the rest too
 
 mgu.run({
     async start(ctx) {
@@ -101,8 +102,9 @@ mgu.run({
             frame = null; delete results.live; live.start();
         };
         // the web page: Chromium runs only on this page, on screen and while the car stands still
-        const web = new Web({ log, dir: ctx.dataDir }), WEB_IDS = [900004, 900005];
-        let shot = null, webTouch = false;
+        const web = new Web({ log, dir: ctx.dataDir, sharp: ctx.settings.get('webPicture') !== 'fast' });
+        let shot = null, shotTurn = 0, webTouch = false;
+        const webPicture = (v) => () => ctx.settings.set('webPicture', v);
         const openWeb = (address) => async () => {
             if (web.on) { web.stop('off'); return; }
             if (parked.moving()) { set('web', false, 'only while the car stands still'); return; }
@@ -118,6 +120,8 @@ mgu.run({
             return require('url').format({ protocol: 'file', slashes: true, pathname: f.replace(/\\/g, '/').replace(/^([^/])/, '/$1') });
         }));
         const webAddress = run('web', openWeb(async () => (await picture.download(WEB + 'page.txt')).toString('utf8').trim().split(/\s/)[0]));
+        // live prices: asked for only while their page is on the screen
+        const market = new Market({ log });
         const toggleCluster = run('cluster', async () => {
             if (board.on) { board.stop(); return; }
             if (parked.moving()) { set('cluster', false, 'only while the car stands still'); return; }
@@ -130,6 +134,9 @@ mgu.run({
         });
         setInterval(() => {
             const why = (i) => (page !== i || ui.isVisible('MAIN') === false ? 'off' : parked.moving() ? 'stopped: the car moves' : null);
+            web.setSharp(ctx.settings.get('webPicture') !== 'fast');
+            if (page === MARKETS && ui.isVisible('MAIN') !== false) market.start(); else market.stop();
+            if (market.at && !results.market) set('market', true, 'received');
             if (live.on && why(PICTURE)) live.stop(why(PICTURE));
             if (web.on && why(WEB_PAGE)) web.stop(why(WEB_PAGE));
             if (board.on && why(CLUSTER)) board.stop(why(CLUSTER));
@@ -156,7 +163,7 @@ mgu.run({
         const open = (i) => { page = (i + TABS.length) % TABS.length; finger = null; };
         ctx.onTab(open);
         // the HMI's own buttons, for a unit without the GPU renderer: they run the page's first test
-        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, myPage, toggleCluster, () => {}];
+        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, myPage, () => market.select((market.selected + 1) % MARKET.length), toggleCluster, () => {}];
         ui.onClick('BTN_RUN', () => MAIN_ACTION[page]());
         ui.onClick('BTN_PAGE', () => open(page + 1));
         ctx.hideButton('BTN_RUN');
@@ -294,23 +301,60 @@ mgu.run({
             (cv, t) => {
                 const b = WEB_BOX, s = web.on ? web.stats() : null, p = web.picture();
                 if (p) {
-                    const id = shot === WEB_IDS[0] ? WEB_IDS[1] : WEB_IDS[0];
-                    setImage(id, p.w, p.h, p.data); shot = id;
+                    // two sets of ids in turn: a frame that shows a new picture is a new frame
+                    shotTurn ^= 1;
+                    shot = tiles(p).map((q, i) => { const id = 900004 + shotTurn * 2 + i; setImage(id, q.w, q.h, q.data); return { id, x: q.x / p.w, w: q.w / p.w }; });
                 }
                 if (s) {
-                    btn(cv, t, 60, 50, 230, 'Close page', myPage, 'web');
-                    cv.circle(330, 81, 9, s.state === 'live' ? '#3ecf6b' : t.warn);
-                    cv.text(s.state === 'live' ? 'Live' : s.state === 'starting' ? 'Starting the browser...' : 'Loading...', 352, 90, 26, t.text, { font: 'bold' });
+                    btn(cv, t, 60, 50, 200, 'Close page', myPage, 'web');
+                    cv.circle(290, 81, 9, s.state === 'live' ? '#3ecf6b' : t.warn);
+                    cv.text(s.state === 'live' ? 'Live' : s.state === 'starting' ? 'Starting the browser...' : 'Loading...', 310, 90, 26, t.text, { font: 'bold' });
                     if (s.state === 'live') {
                         [['Pictures', s.shown.toFixed(1) + ' /s'], ['Decoding', Math.round(s.decodeMs) + ' ms'], ['Picture', Math.round(s.kb) + ' KB'], ['Browser', s.memory === null ? '--' : s.memory + ' MB'], ['Memory free', s.free === null ? '--' : s.free + ' MB']]
-                            .forEach((r, i) => { cv.text(r[0], 500 + i * 210, 72, 21, t.dim); cv.text(r[1], 500 + i * 210, 104, 26, t.text, { font: 'bold' }); });
+                            .forEach((r, i) => { cv.text(r[0], 410 + i * 170, 72, 21, t.dim); cv.text(r[1], 410 + i * 170, 104, 26, t.text, { font: 'bold' }); });
                     }
                 } else {
-                    btn(cv, t, 60, 50, 230, 'My page', myPage, 'web', true);
-                    btn(cv, t, 310, 50, 230, 'Web address', webAddress, 'webaddress');
-                    resultLine(cv, t, 'web', 570, 89);
+                    btn(cv, t, 60, 50, 200, 'My page', myPage, 'web', true);
+                    btn(cv, t, 275, 50, 210, 'Web address', webAddress, 'webaddress');
+                    resultLine(cv, t, 'web', 510, 89);
                 }
-                if (s && shot) cv.image(shot, b.x, b.y, b.w, b.h, 12); else cv.roundRect(b.x, b.y, b.w, b.h, 12, t.track);
+                G.segment(cv, t, 1300, 52, 240, 56, [['Sharp', 'sharp'], ['Fast', 'fast']].map((q) => ({ label: q[0], on: web.sharp === (q[1] === 'sharp'), run: webPicture(q[1]) })));
+                if (s && shot) shot.forEach((q) => cv.image(q.id, b.x + q.x * b.w, b.y, q.w * b.w, b.h, shot.length > 1 ? 0 : 12)); else cv.roundRect(b.x, b.y, b.w, b.h, 12, t.track);
+            },
+            (cv, t) => {
+                const UP = '#3ecf6b', DOWN = '#ff5a5f', now = Date.now(), tone = (v) => (v > 0 ? UP : v < 0 ? DOWN : t.dim);
+                const arrow = (x, y, v) => { if (v) cv.fill(v > 0 ? [[x, y], [x + 16, y], [x + 8, y - 14]] : [[x, y - 14], [x + 16, y - 14], [x + 8, y]], tone(v)); };
+                const pct = (v) => (v > 0 ? '+' : '') + v.toFixed(2) + ' %';
+                cv.text('Today', 676, 48, 20, t.dim, { align: 'right' });
+                MARKET.forEach((m, i) => {
+                    const y = 56 + i * 54, p = market.price(i), on = i === market.selected, fresh = p && now - p.movedAt < 700;
+                    if (on) { cv.roundRect(50, y, 640, 50, 8, '#ffffff14'); cv.fillRect(50, y + 8, 4, 34, t.sel || t.accent); }
+                    cv.text(m.name, 72, y + 34, 26, on ? t.text : t.dim);
+                    cv.text(p ? m.sign + ' ' + money(p.last, m.digits) : '--', 500, y + 34, 28, fresh ? tone(p.moved) : t.text, { align: 'right', font: 'bold' });
+                    if (p) { arrow(530, y + 32, p.change); cv.text(pct(p.change), 676, y + 34, 24, tone(p.change), { align: 'right' }); }
+                    if (cv.target) cv.target(50, y, 640, 50, () => market.select(i), 'market' + i, 8);
+                });
+                const m = MARKET[market.selected], p = market.price(market.selected), g = RANGES[market.range], pts = market.points();
+                cv.text(m.name, 740, 78, 24, t.dim);
+                cv.text(p ? m.sign + ' ' + money(p.last, m.digits) : '--', 740, 132, 52, t.text, { font: 'bold' });
+                G.segment(cv, t, 1220, 56, 320, 52, Object.keys(RANGES).map((k) => ({ label: k, on: k === market.range, run: () => market.setRange(k) })));
+                const ys = (pts || []).map((q) => q[1]), chart = { xMin: -g.hours, xMax: 0, xStep: g.step, xFmt: (h) => (h ? g.label(h) : 'now'), padLeft: 90, padBottom: 30, empty: pts ? 'No prices' : market.error ? 'No connection' : 'Loading...' };
+                let up = 0;
+                if (ys.length > 1) {
+                    const lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys), step = G.niceStep(Math.max(hi - lo, hi * 1e-4), 4), digits = Math.max(0, Math.min(4, Math.ceil(-Math.log10(step) + 0.3)));
+                    up = ys[ys.length - 1] - ys[0];
+                    Object.assign(chart, { yMin: Math.floor(lo / step) * step, yMax: Math.ceil(hi / step) * step, yStep: step, yFmt: (v) => money(v, digits), series: [{ pts, color: tone(up), width: 3, fill: 0.14 }] });
+                    arrow(1050, 130, up); cv.text(pct((ys[ys.length - 1] / ys[0] - 1) * 100), 1074, 132, 26, tone(up), { font: 'bold' });
+                    cv.text('Last ' + { '1D': '24 hours', '1W': '7 days', '1M': '30 days', '1Y': '12 months' }[market.range], 1050, 100, 20, t.dim);
+                } else Object.assign(chart, { yMin: 0, yMax: 1, yFmt: () => '' });
+                const c = G.chart(cv, t, 730, 150, 810, 320, chart);
+                if (ys.length > 1) {
+                    const y = c.Y(ys[ys.length - 1]), beat = (now % 2000) / 2000;
+                    cv.circle(c.X(0), y, 6 + beat * 10, G.withAlpha(tone(up), 0.4 * (1 - beat))); cv.circle(c.X(0), y, 6, tone(up));
+                }
+                const age = market.at ? Math.round((now - market.at) / 1000) : null;
+                cv.circle(746, 495, 6, market.error ? t.crit : age === null ? t.warn : UP);
+                cv.text((market.error ? 'No connection: ' + market.error : age === null ? 'Connecting...' : 'Live') + (age > 5 ? ', prices ' + (age < 120 ? age + ' s' : Math.round(age / 60) + ' min') + ' old' : '') + '. Source: Kraken' + (m.token ? ', token that follows the share' : ''), 762, 502, 20, t.dim);
             },
             (cv, t) => {
                 btn(cv, t, 60, 50, 340, board.on ? 'Remove from cluster' : 'Show on cluster', toggleCluster, 'cluster', !board.on);
@@ -356,7 +400,7 @@ mgu.run({
                     }
                 }
                 cv.text('Scan with your phone to copy the results', 540, 110, 28, t.text, { font: 'bold' });
-                lines.slice(1, SHOWN).forEach((l, i) => cv.text(l.length > 78 ? l.slice(0, 75) + '...' : l, 540, 144 + i * 27, 21, t.dim));
+                lines.slice(1, SHOWN).forEach((l, i) => cv.text(l.length > 78 ? l.slice(0, 75) + '...' : l, 540, 143 + i * 25, 20, t.dim));
             },
         ];
         ctx.loop('MAIN', 10, () => {

@@ -5,8 +5,10 @@
  * Beem-Net installs ("Beem-Net engine"); the way to run it follows Beem-Net (MIT, Leon Pllana).
  *
  *   web.start(address); web.stop(why);
+ *   web.setSharp(on)         sharp: the screen's own resolution; else 1024 pixels wide, for more pictures a second
  *   web.picture()            a new { w, h, data } to show, or null
- *   web.touch(phase, x, y)   1 down, 2 move, 3 up; pixels of the page
+ *   tiles(picture)           the same in parts of at most 1024 pixels a side, as the renderer takes them
+ *   web.touch(phase, x, y)   1 down, 2 move, 3 up; in the page's own pixels, W x H
  *   web.stats()              { state, shown, decodeMs, kb, memory, free (MB, null where unknown), seconds }
  */
 const cp = require('child_process');
@@ -18,7 +20,9 @@ const { URL } = require('url');
 const Jpeg = require('./jpeg');
 const { lookup } = require('./net');
 
-const W = 1024, H = 260, WINDOW_MS = 5000, START_MS = 30000, MIN_FREE_MB = 200, MAX_MESSAGE = 16 * 1048576;
+// the page is W x H, drawn SCALE times larger: 1722 x 438, the pixels it covers on the screen
+const W = 1024, H = 260, SCALE = 1722 / W, MAX_SIDE = 1024;
+const WINDOW_MS = 5000, START_MS = 30000, MIN_FREE_MB = 200, MAX_MESSAGE = 16 * 1048576;
 const ENGINE = '/var/opt/mgu-browser-engine/current/engine';
 const PC = ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium', '/usr/bin/google-chrome'];
 
@@ -131,7 +135,7 @@ class Pipe {
 class Web {
     constructor(opts) {
         this.log = opts.log || { info() {}, warn() {} };
-        this.dir = path.join(opts.dir, 'chromium'); this.find = opts.engine || findEngine; this.lookup = opts.lookup;
+        this.dir = path.join(opts.dir, 'chromium'); this.find = opts.engine || findEngine; this.lookup = opts.lookup; this.sharp = opts.sharp !== false;
         this.on = false; this.state = 'off'; this.jpeg = new Jpeg(); this.run = 0; this.seconds = 0;
         process.on('exit', () => this._kill('SIGKILL'));
     }
@@ -166,8 +170,8 @@ class Web {
             '--disable-gpu', '--use-gl=angle', '--use-angle=swiftshader', '--disable-dev-shm-usage', '--renderer-process-limit=1', '--mute-audio',
             '--disk-cache-size=16777216', '--media-cache-size=1048576', '--disable-sync', '--disable-background-networking', '--disable-extensions',
             '--disable-component-update', '--disable-breakpad', '--password-store=basic', '--use-mock-keychain', '--disable-smooth-scrolling',
-            '--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication', '--window-size=' + W + ',' + H]
-            .concat(engine.unit ? ['--ozone-platform=headless', '--ozone-override-screen-size=' + W + ',' + H] : ['--headless=new']);
+            '--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication', '--force-device-scale-factor=' + SCALE, '--window-size=' + W + ',' + H]
+            .concat(engine.unit ? ['--ozone-platform=headless', '--ozone-override-screen-size=' + Math.ceil(W * SCALE) + ',' + Math.ceil(H * SCALE)] : ['--headless=new']);
         const home = path.dirname(engine.file);
         const env = engine.unit ? { PATH: process.env.PATH, LANG: 'C.UTF-8', HOME: this.dir, TMPDIR: this.dir, XDG_CACHE_HOME: this.dir, XDG_CONFIG_HOME: this.dir,
             FONTCONFIG_FILE: home + '/fonts.conf', CHROME_DEVEL_SANDBOX: home + '/chrome-sandbox' } : process.env;
@@ -188,7 +192,7 @@ class Web {
         await p.send('Target.setDiscoverTargets', { discover: true });
         await p.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => {});
         await send('Page.enable');
-        await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
+        await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 0, mobile: false });
         await send('Emulation.setTouchEmulationEnabled', { enabled: true });
         mine();
         this.state = 'loading';
@@ -196,9 +200,16 @@ class Web {
         if (nav.errorText) throw new Error('page: ' + nav.errorText);
         // (refused for a moment while the page moves to its own process)
         for (let i = 0; ; i++) {
-            try { await send('Page.startScreencast', { format: 'jpeg', quality: 75, maxWidth: W, maxHeight: H }); break; } catch (e) { mine(); if (i > 20) throw e; }
+            try { await send('Page.startScreencast', this._format()); break; } catch (e) { mine(); if (i > 20) throw e; }
             await new Promise((r) => setTimeout(r, 100));
         }
+    }
+
+    _format() { return Object.assign({ format: 'jpeg' }, this.sharp ? { quality: 90, maxWidth: 2 * MAX_SIDE, maxHeight: MAX_SIDE } : { quality: 75, maxWidth: MAX_SIDE, maxHeight: MAX_SIDE }); }
+    setSharp(on) {
+        if (this.sharp === on) return;
+        this.sharp = on; this.drawn = []; this.frame = null; this.acks = [];
+        this._send('Page.stopScreencast').then(() => this._send('Page.startScreencast', this._format()));
     }
 
     _event(m) {
@@ -224,7 +235,7 @@ class Web {
         this.frame = null;
         this.acks.splice(0).forEach((id) => this._send('Page.screencastFrameAck', { sessionId: id }));
         let p;
-        try { p = this.jpeg.decode(file, W); } catch (e) { this.log.warn('web page: ' + e.message); return null; }
+        try { p = this.jpeg.decode(file, 2 * MAX_SIDE); } catch (e) { this.log.warn('web page: ' + e.message); return null; }
         const now = Date.now(), ms = now - t;
         this.kb = file.length / 1024; this.decodeMs = this.drawn.length ? this.decodeMs * 0.8 + ms * 0.2 : ms; this.busyUntil = now + ms;
         this.drawn = this.drawn.filter((x) => x > now - WINDOW_MS).concat(now); this.state = 'live';
@@ -266,6 +277,23 @@ class Web {
     }
 }
 
+const halves = [];
+let turn = 0;
+/** [{ x, w, h, data }]; the buffers are used again two pictures later. */
+function tiles(p) {
+    if (p.w <= MAX_SIDE) return [{ x: 0, w: p.w, h: p.h, data: p.data }];
+    const left = p.w >> 1, bytes = p.w * p.h * 4;
+    turn ^= 1;
+    let b = halves[turn];
+    if (!b || b.length !== bytes) b = halves[turn] = Buffer.alloc(bytes);
+    const a = b.slice(0, left * p.h * 4), c = b.slice(a.length), src = Buffer.from(p.data.buffer, p.data.byteOffset, bytes);
+    for (let y = 0; y < p.h; y++) {
+        const at = y * p.w * 4;
+        src.copy(a, y * left * 4, at, at + left * 4); src.copy(c, y * (p.w - left) * 4, at + left * 4, at + p.w * 4);
+    }
+    return [{ x: 0, w: left, h: p.h, data: a }, { x: left, w: p.w - left, h: p.h, data: c }];
+}
+
 /** Memory the head unit still has, MB; null on a PC without /proc. */
 function freeMemory() {
     try { return Math.round(Number(/MemAvailable:\s+(\d+)/.exec(fs.readFileSync('/proc/meminfo', 'utf8'))[1]) / 1024); } catch (e) { return null; }
@@ -286,4 +314,4 @@ function groupMemory(group) {
     return Math.round(pages / 256);
 }
 
-module.exports = { Web, W, H, isPrivate, ownConnection, startProxy, findEngine };
+module.exports = { Web, W, H, tiles, isPrivate, ownConnection, startProxy, findEngine };

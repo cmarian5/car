@@ -79,13 +79,13 @@ function internet(get) {
 }
 
 /** One JSON request over https: { status, json, ms }. body (an object) makes it a POST. */
-function api(url, body, request) {
+function api(url, body, request, agent) {
     return new Promise((resolve, reject) => {
         const u = new URL(url), data = body ? Buffer.from(JSON.stringify(body)) : null, t0 = Date.now();
         const headers = data ? { Accept: 'application/json', 'Content-Type': 'application/json', 'Content-Length': data.length } : { Accept: 'application/json' };
         let timer = null;
         const end = (e, v) => { clearTimeout(timer); if (e) reject(e); else resolve(v); };
-        const req = (request || https.request)({ hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search, method: data ? 'POST' : 'GET', headers, lookup }, (res) => {
+        const req = (request || https.request)({ hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search, method: data ? 'POST' : 'GET', headers, lookup, agent }, (res) => {
             const parts = [];
             let size = 0;
             res.on('data', (c) => { size += c.length; if (size > 65536) { req.abort(); end(new Error('answer too large')); } else parts.push(c); });

@@ -5,7 +5,7 @@ Unofficial apps for BMW iDrive 7 head units (MGU), installed with the
 
 | App | What it does |
 |---|---|
-| Hello World (`cm_hello_world`) | Test app: live car data, and tests for the controller, touch, sound, microphone access, storage, internet, API GET / POST, a picture, a live camera and a web page, and the instrument cluster, with the results as a QR code. Sends nothing to the car's control units; plays a test tone and goes online only when you press the button. |
+| Hello World (`cm_hello_world`) | Test app: live car data, and tests for the controller, touch, sound, microphone access, storage, internet, API GET / POST, a picture, a live camera and a web page, live market prices, and the instrument cluster, with the results as a QR code. Sends nothing to the car's control units; plays a test tone and goes online only when you press the button. |
 | Fuel (`cm_fuel`) | Litres in the tank, on its page and as a home screen widget. Each refill of 3 L or more is noted by itself; enter the pump's litres to compare it with what the car measured, per petrol station. Starts with the car. Only reads values the car publishes. |
 
 ## Install
@@ -48,11 +48,21 @@ head unit: install [Beem-Net](https://github.com/waliworld/Beem-Net) from the St
 - **Web address** opens the address in [web/page.txt](web/page.txt), now
   [Listen to Wikipedia](https://listen.hatnote.com/). This repository is public: no address with a password or key in it.
 
-How it works: the app starts Chromium without a window, Chromium draws the page at 1024 x 260 pixels and sends a JPEG
+How it works: the app starts Chromium without a window, Chromium draws the page and sends a JPEG
 whenever something on it changes, and the app shows the newest one and sends touches back. There is no sound and no
 keyboard. Chromium runs only while the page is open and the car stands still. It needs about 250 to 350 MB of memory
 (measured on a PC); the app closes it when the head unit has less than 200 MB left. A web page cannot reach the car's own
 network through it.
+
+**Sharp** shows the page in the screen's own resolution (1722 x 438). **Fast** shows it 1024 pixels wide and more
+compressed, for more pictures a second. The page's layout is 1024 x 260 pixels in both.
+
+## Markets
+
+Live prices of stocks, crypto, gold and the euro, drawn by the app itself as text and lines, not as a picture. They come
+from [Kraken's public market data](https://docs.kraken.com/api/), without an account or key, every 2 seconds and only
+while the page is open. The stocks are Kraken's tokens that follow the share; their price can differ from the stock
+exchange's. The day's change counts from 0:00 UTC. The list is at the top of `apps/cm_hello_world/market.js`.
 
 ## Cluster
 
