@@ -154,8 +154,9 @@ mgu.run({
             };
         };
         /** A picture for the cluster, and its small copy for the page. */
+        const photoJpeg = new Jpeg();
         const ready = (jpeg, id) => {
-            const p = new Jpeg().decode(jpeg, PHOTO_W);
+            const p = photoJpeg.decode(jpeg, PHOTO_W);
             if (p.w !== PHOTO_W || p.h !== PHOTO_H) throw new Error('The picture has the wrong size.');
             const h = Math.round(cluster.W * p.h / p.w), full = { id, w: p.w, h: p.h, data: Buffer.from(p.data) };
             setImage(id, cluster.W, h, cluster.shrink(full, cluster.W, h));
@@ -166,7 +167,7 @@ mgu.run({
             const old = photo;
             photo = ready(jpeg, old && old.id === PHOTO_IDS[0] ? PHOTO_IDS[1] : PHOTO_IDS[0]);
             if (old) dropImage(old.id);
-            board.stop(); delete results.cluster; board.start('picture', photo);
+            if (board.on) board.replace(photo); else { delete results.cluster; board.start('picture', photo); }
         } });
         const phoneAt = (ip) => () => { phone.start(ip); };
         const showCluster = (what) => run('cluster', async () => {
@@ -436,7 +437,7 @@ mgu.run({
                 cv.text((market.error ? 'No connection: ' + market.error : age === null ? 'Connecting...' : 'Live') + (age > 5 ? ', prices ' + (age < 120 ? age + ' s' : Math.round(age / 60) + ' min') + ' old' : '') + '. Source: Kraken' + (m.token ? ', token that follows the share' : ''), 762, 502, 20, t.dim);
             },
             (cv, t) => {
-                G.segment(cv, t, 60, 52, 640, 56, [['Off', null], ['Live table', 'table'], ['Black horse', 'horse'], ['My picture', 'mine']].map((q) => ({ label: q[0], on: view === q[1], run: showCluster(q[1]), key: 'cluster' + q[0] })));
+                G.segment(cv, t, 60, 52, 640, 56, [['Off', null], ['Live table', 'table'], ['Black horse', 'horse'], ['From phone', 'mine']].map((q) => ({ label: q[0], on: view === q[1], run: showCluster(q[1]), key: 'cluster' + q[0] })));
                 const said = !board.on && results.cluster && !results.cluster.ok ? results.cluster.text : board.state;
                 if (board.on || (said !== 'off' && view !== 'mine')) {
                     cv.circle(740, 81, 9, board.shown ? '#3ecf6b' : t.warn);
@@ -454,7 +455,7 @@ mgu.run({
                 else if (still) cv.image(still.id, x, y, cluster.W, Math.round(cluster.W * still.h / still.w), 12);
                 else if (view === 'mine') {
                     cv.roundRect(x, y, cluster.W, 335, 12, t.track);
-                    ['1.  Put the phone and the car on the same hotspot', '2.  Scan the code with the phone', '3.  Choose a picture and send it'].forEach((l, i) => cv.text(l, x + 60, y + 118 + i * 56, 26, t.text));
+                    ['1.  Put the phone and the car on the same hotspot', '2.  Scan the code with the phone', '3.  Choose a picture or write a text'].forEach((l, i) => cv.text(l, x + 60, y + 118 + i * 56, 26, t.text));
                 }
                 else {
                     cv.roundRect(x, y, cluster.W, cluster.H, 24, t.track);

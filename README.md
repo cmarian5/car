@@ -72,17 +72,20 @@ the page is open:
 - **Live table**: prices of four stocks, Bitcoin and Ethereum, asked for every second (see Markets). A line flashes green
   or red when its price changes. Which lines: `CLUSTER_ROWS` in `apps/cm_hello_world/main.js`.
 - **Black horse**: a photo over the whole area. It is part of the app (`horse.js`) and needs no internet.
-- **My picture**: a picture from your phone. Scan the code, choose a picture, send it. See below.
+- **From phone**: a picture from your phone, or a text that appears while you type it. Scan the code; see below.
 
 It needs the *Cluster renderer* from the Store (it comes with *Maps on cluster*) and, in the car, **Instrument cluster >
 Central display area > Map view**.
 
-### My picture
+### From phone
+
+The text is white on black and centred; the phone's page has its size, colour and style. It wraps within the middle of the
+cluster, which BMW's gauges leave free, and gets smaller by itself when it would not fit.
 
 The phone and the car must be on the same hotspot: the phone's (the car joined it for its internet) or the car's own. The
-picture goes from the phone to the app over that Wi-Fi, not over the internet. The app keeps it in memory only, until the
+picture or text goes from the phone to the app over that Wi-Fi, not over the internet. The app keeps it in memory only, until the
 app ends. The Wi-Fi's own password protects it on the way; the page itself is plain http. The code holds a random key,
-new at each start of the app, and the page is there only while **My picture** is open and the car stands still.
+new at each start of the app, and the page is there only while **From phone** is open and the car stands still.
 
 It needs the tool **Phone door** (`cm-phone-door`) from this repository, because the head unit's firewall refuses
 connections from outside. It is [one short script](native/cm_phone_door/cm-phone-door) that runs as root: it opens TCP

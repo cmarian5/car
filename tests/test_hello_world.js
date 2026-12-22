@@ -254,6 +254,9 @@ const tests = {
         got.length = 0; c.start('picture', { w: p.w, h: p.h, data: Buffer.from(p.data) }); await wait(250); c.update(null);
         assert.deepStrictEqual(layers().map((m) => [m.x, m.y, m.w, m.h, m.iw, m.ih]), [[0, 0, 1088, 480, 1088, 480]]);
         assert.deepStrictEqual(pixels().map((m) => m.bytes), [1088 * 480 * 4]);
+        const next = { w: p.w, h: p.h, data: Buffer.from(p.data) }; [[100, 50], [139, 69]].forEach((q) => { next.data[(q[1] * 1088 + q[0]) * 4] ^= 255; });
+        c.replace(next); await wait(80); c.replace({ w: p.w, h: p.h, data: Buffer.from(next.data) }); await wait(80);         // only the part that differs, once
+        assert.deepStrictEqual(pixels().map((m) => m.bytes), [1088 * 480 * 4, 40 * 20 * 4]); assert.strictEqual(layers().length, 1);
         c.stop(); await wait(50);
         await new Promise((ok) => srv.close(ok));
     },

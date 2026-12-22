@@ -54,6 +54,22 @@ function table(cv, x, y, data) {
 }
 const STATUS = { x: 190, y: 2, w: 360, h: 44 };
 
+/** The rectangle in which two pictures of one size differ, or null. */
+function changed(a, b, w, h) {
+    const p = new Uint32Array(a.buffer, a.byteOffset, w * h), q = new Uint32Array(b.buffer, b.byteOffset, w * h);
+    let x0 = w, x1 = -1, y0 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) {
+        const o = y * w;
+        let l = 0, r = w - 1;
+        while (l < w && p[o + l] === q[o + l]) l++;
+        if (l === w) continue;
+        while (p[o + r] === q[o + r]) r--;
+        if (y0 < 0) y0 = y;
+        y1 = y; if (l < x0) x0 = l; if (r > x1) x1 = r;
+    }
+    return y0 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+
 class Cluster {
     constructor(log, make) { this.log = log; this.make = make || (() => new ClusterRender('cm_hello_world')); this.cr = null; this.kind = null; this.state = 'off'; this.shown = false; }
     get on() { return !!this.cr; }
@@ -61,7 +77,7 @@ class Cluster {
     start(kind, pic) {
         if (this.cr) return;
         const cr = this.cr = this.make();
-        this.state = 'connecting'; this.shown = false; this.kind = kind; this.t0 = Date.now(); this.lines = null; this.sent = [];
+        this.state = 'connecting'; this.shown = false; this.kind = kind; this.pic = pic; this.t0 = Date.now(); this.lines = null; this.sent = [];
         cr.on('ready', () => {
             if (this.cr !== cr) return;
             const m = /(?:^|,)map:(\d+)x(\d+)/.exec(cr.targets || '');
@@ -70,7 +86,7 @@ class Cluster {
             if (this.lines) return;                // a new connection: the client sends its layers again itself
             // contend: in place of BMW's map; guide_hold 0: BMW's turn directions stay visible
             const layer = (z, w, h, px, at) => { const ref = cr.image(Object.assign({ target: 'map', klass: 'content', z, iw: w, ih: h, w, h, contend: 1, guide_hold: 0, sampling: 'bilinear' }, at)); cr.pixels(ref, null, px); return ref; };
-            if (kind === 'picture') { layer(0, pic.w, pic.h, pic.data, { x: 0, y: 0, w: Number(m[1]), h: Number(m[2]) }); this.lines = []; return; }
+            if (kind === 'picture') { const p = this.pic; this.lines = [{ ref: layer(0, p.w, p.h, p.data, { x: 0, y: 0, w: Number(m[1]), h: Number(m[2]) }) }]; return; }
             const x = Math.round((m[1] - W) / 2), y = Math.round((m[2] - H) / 2), back = new Canvas(W, H);
             const empty = (w, h, at) => ({ w, h, ref: layer(1, w, h, bytes(new Canvas(w, h)), at) });
             panel(back, 0, 0); layer(0, W, H, bytes(back), { x, y });
@@ -103,10 +119,21 @@ class Cluster {
             if (cr.pixels(l.ref, null, bytes(cv))) this.sent[i] = key;
         });
     }
+    /** Another picture of the same size in place of the shown one: sends only the part that differs. */
+    replace(pic) {
+        const old = this.pic, l = this.lines && this.lines[0];
+        this.pic = pic;
+        if (!l) return;                            // not sent yet: the new one goes out when the cluster is ready
+        const r = changed(old.data, pic.data, pic.w, pic.h);
+        if (!r) return;
+        const part = Buffer.allocUnsafe(r.w * r.h * 4);
+        for (let y = 0; y < r.h; y++) { const at = ((r.y + y) * pic.w + r.x) * 4; pic.data.copy(part, y * r.w * 4, at, at + r.w * 4); }
+        this.cr.pixels(l.ref, [r], part);
+    }
     stop(why) {
         if (!this.cr) return;
         const cr = this.cr;
-        this.cr = null; this.kind = null; this.lines = null; this.shown = false; this.state = why || 'off';
+        this.cr = null; this.kind = null; this.pic = null; this.lines = null; this.shown = false; this.state = why || 'off';
         cr.close();                                // the service takes the layers away with the connection
     }
 }
