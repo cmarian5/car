@@ -66,15 +66,28 @@ exchange's. The day's change counts from 0:00 UTC. The list is at the top of `ap
 
 ## Cluster
 
-The Cluster page shows one of two things in the map area of the instrument cluster, only while the car stands still and
+The Cluster page shows one of three things in the map area of the instrument cluster, only while the car stands still and
 the page is open:
 
 - **Live table**: prices of four stocks, Bitcoin and Ethereum, asked for every second (see Markets). A line flashes green
   or red when its price changes. Which lines: `CLUSTER_ROWS` in `apps/cm_hello_world/main.js`.
 - **Black horse**: a photo over the whole area. It is part of the app (`horse.js`) and needs no internet.
+- **My picture**: a picture from your phone. Scan the code, choose a picture, send it. See below.
 
 It needs the *Cluster renderer* from the Store (it comes with *Maps on cluster*) and, in the car, **Instrument cluster >
 Central display area > Map view**.
+
+### My picture
+
+The phone and the car must be on the same hotspot: the phone's (the car joined it for its internet) or the car's own. The
+picture goes from the phone to the app over that Wi-Fi, not over the internet. The app keeps it in memory only, until the
+app ends. The Wi-Fi's own password protects it on the way; the page itself is plain http. The code holds a random key,
+new at each start of the app, and the page is there only while **My picture** is open and the car stands still.
+
+It needs the tool **Phone door** (`cm-phone-door`) from this repository, because the head unit's firewall refuses
+connections from outside. It is [one short script](native/cm_phone_door/cm-phone-door) that runs as root: it opens TCP
+port 39471 while the app listens there, and closes it after that. On the phone's hotspot only that phone gets in; on the
+car's hotspot, the devices on it. Remove it in the Store at any time.
 
 ## How exact is Fuel?
 

@@ -1,0 +1,55 @@
+#!/bin/sh
+# cm-phone-door - lets a phone on the hotspot reach the page of the Hello World app that takes a picture (TCP 39471).
+# The head unit's firewall refuses every connection from outside, and only root can change that. This service adds its
+# rules only while a program listens on that port (the app: while its QR code is on the screen) and takes them out
+# after it. Phone's hotspot: only the phone itself (the network's router) gets in. Car's hotspot: the devices on it.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+PORT=39471 HEX=9A2F TAG=cm-phone-door
+TCP=${DOOR_TCP:-/proc/net/tcp} LEASE=${DOOR_LEASE:-/run/mgu-uplink/lease.json}
+CHAINS='ip filter highprioinput
+ip filter highpriooutput
+inet mgu_uplink input'
+
+value() { sed -n 's/.*"'"$1"'": *"\([0-9A-Za-z_.]*\)".*/\1/p' "$LEASE" 2>/dev/null | head -n 1; }
+
+# takes this service's rules out of one chain
+drop() {
+    nft -a list chain $1 2>/dev/null | sed -n 's/.*comment "'$TAG'".*# handle \([0-9]*\).*/\1/p' | while read -r h; do
+        nft delete rule $1 handle "$h"
+    done
+}
+close_all() { echo "$CHAINS" | while read -r c; do drop "$c"; done; }
+
+# fix "<chain>" "<rule>"...: the chain holds exactly these; a chain that is not there is skipped
+fix() {
+    chain=$1; shift
+    have=$(nft -a list chain $chain 2>/dev/null) || return 0
+    [ "$(echo "$have" | grep -c "\"$TAG\"")" -eq $# ] && return 0
+    drop "$chain"
+    for rule in "$@"; do nft insert rule $chain $rule accept comment "\"$TAG\""; done
+}
+
+open=
+trap 'close_all; exit 0' TERM INT
+close_all
+while :; do
+    if grep -qi ":$HEX 00000000:0000 0A" "$TCP"; then
+        dev=$(value interface) phone=$(value router)
+        case $dev in wlan[0-9]|vethuplink) ;; *) dev= ;; esac
+        case $phone in *.*.*.*) ;; *) dev= ;; esac
+        [ "$open" = "yes $dev $phone" ] || close_all
+        open="yes $dev $phone"
+        in="iifname wlan_bridge tcp dport $PORT" out="oifname wlan_bridge tcp sport $PORT"
+        if [ -n "$dev" ]; then
+            fix 'ip filter highprioinput' "$in" "iifname $dev ip saddr $phone tcp dport $PORT"
+            fix 'ip filter highpriooutput' "$out" "oifname $dev ip daddr $phone tcp sport $PORT"
+            fix 'inet mgu_uplink input' "iifname $dev ip saddr $phone tcp dport $PORT"
+        else
+            fix 'ip filter highprioinput' "$in"
+            fix 'ip filter highpriooutput' "$out"
+        fi
+    elif [ -n "$open" ]; then
+        close_all; open=
+    fi
+    sleep 2
+done

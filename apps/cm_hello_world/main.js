@@ -17,6 +17,7 @@ const { Web, tiles, W: WEB_W, H: WEB_H } = require('./web');
 const { Market, LIST: MARKET, RANGES, money } = require('./market');
 const cluster = require('./cluster');
 const Jpeg = require('./jpeg');
+const { Phone, networks, door, W: PHOTO_W, H: PHOTO_H } = require('./phone');
 const { setImage, dropImage } = require('./kit/record');
 
 const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Mic', 'System', 'Picture', 'Web', 'Markets', 'Cluster', 'Report'];
@@ -37,7 +38,7 @@ mgu.run({
         const recording = () => ctx.settings.get('record') !== false;
         // live values once a second while the app runs, its screen shown or not
         setInterval(() => { if (recording()) recorder.add(car.data(), Date.now()); else recorder.flush(); }, 1000);
-        let page = 0, hellos = 0, busy = null, finger = null, names = [], mics = [], services = [], gpsNames = [], code = { text: null, q: null }, pic = null, frame = null, horse = null;
+        let page = 0, hellos = 0, busy = null, finger = null, names = [], mics = [], services = [], gpsNames = [], code = { text: null, q: null }, pic = null, frame = null, horse = null, view = null, photo = null, phoneCode = null;
         const results = {};     // test -> { ok: true | false | null (unsure), text }
 
         const set = (id, ok, text) => {
@@ -115,7 +116,7 @@ mgu.run({
 
         // the live camera and the cluster example: only on their page, on screen, and while the car stands still
         const live = new Live({ log }), board = new cluster.Cluster(log);
-        const LIVE_IDS = [900001, 900002], HORSE_ID = 900003;
+        const LIVE_IDS = [900001, 900002], HORSE_ID = 900003, PHOTO_IDS = [900008, 900009];
         const toggleLive = () => {
             if (live.on) { live.stop('off'); return; }
             if (parked.moving()) { set('live', false, 'only while the car stands still'); return; }
@@ -152,16 +153,31 @@ mgu.run({
                 }),
             };
         };
-        const showCluster = (kind) => run('cluster', async () => {
-            board.stop(); delete results.cluster;
-            if (!kind) return;
+        /** A picture for the cluster, and its small copy for the page. */
+        const ready = (jpeg, id) => {
+            const p = new Jpeg().decode(jpeg, PHOTO_W);
+            if (p.w !== PHOTO_W || p.h !== PHOTO_H) throw new Error('The picture has the wrong size.');
+            const h = Math.round(cluster.W * p.h / p.w), full = { id, w: p.w, h: p.h, data: Buffer.from(p.data) };
+            setImage(id, cluster.W, h, cluster.shrink(full, cluster.W, h));
+            return full;
+        };
+        const phone = new Phone({ log, onPicture: (jpeg) => {
+            if (view !== 'mine' || parked.moving()) throw new Error('The car does not take a picture now.');
+            const old = photo;
+            photo = ready(jpeg, old && old.id === PHOTO_IDS[0] ? PHOTO_IDS[1] : PHOTO_IDS[0]);
+            if (old) dropImage(old.id);
+            board.stop(); delete results.cluster; board.start('picture', photo);
+        } });
+        const phoneAt = (ip) => () => { phone.start(ip); };
+        const showCluster = (what) => run('cluster', async () => {
+            board.stop(); phone.stop(); delete results.cluster; view = null;
+            if (!what) return;
             if (parked.moving()) { set('cluster', false, 'only while the car stands still'); return; }
-            if (kind === 'picture' && !horse) {
-                const p = new Jpeg().decode(require('./horse'), 1088), h = Math.round(cluster.W * p.h / p.w);
-                horse = { w: p.w, h: p.h, data: Buffer.from(p.data) };
-                setImage(HORSE_ID, cluster.W, h, cluster.shrink(horse, cluster.W, h));
-            }
-            board.start(kind, horse);
+            if (what === 'horse' && !horse) horse = ready(require('./horse'), HORSE_ID);
+            view = what;
+            if (what === 'table') board.start('table');
+            else if (what === 'horse' || photo) board.start('picture', what === 'horse' ? horse : photo);
+            if (what === 'mine') { const n = networks()[0]; if (n) await phone.start(n.ip); }
         });
         setInterval(() => {
             const why = (i) => (page !== i || ui.isVisible('MAIN') === false ? 'off' : parked.moving() ? 'stopped: the car moves' : null);
@@ -170,7 +186,7 @@ mgu.run({
             if (market.at && !results.market) set('market', true, 'received');
             if (live.on && why(PICTURE)) live.stop(why(PICTURE));
             if (web.on && why(WEB_PAGE)) web.stop(why(WEB_PAGE));
-            if (board.on && why(CLUSTER)) board.stop(why(CLUSTER));
+            if (view && why(CLUSTER)) { board.stop(why(CLUSTER)); phone.stop(); view = null; }
             if (board.on && board.shown && !results.cluster) set('cluster', null, 'sent and shown, says the cluster');
         }, 250);
         setInterval(() => { if (board.on) board.update(board.kind === 'table' ? cells() : null); }, 100);
@@ -192,7 +208,7 @@ mgu.run({
         const open = (i) => { page = (i + TABS.length) % TABS.length; finger = null; };
         ctx.onTab(open);
         // the HMI's own buttons, for a unit without the GPU renderer: they run the page's first test
-        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, myPage, () => market.select((market.selected + 1) % MARKET.length), () => showCluster(board.kind === 'table' ? 'picture' : board.kind ? null : 'table')(), () => {}];
+        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, myPage, () => market.select((market.selected + 1) % MARKET.length), () => showCluster({ table: 'horse', horse: 'mine', mine: null, off: 'table' }[view || 'off'])(), () => {}];
         ui.onClick('BTN_RUN', () => MAIN_ACTION[page]());
         ui.onClick('BTN_PAGE', () => open(page + 1));
         ctx.hideButton('BTN_RUN');
@@ -206,6 +222,32 @@ mgu.run({
             gpsNames.length ? 'GPS: ' + gpsNames.join('; ') : [], services.length ? 'Services: ' + services.join(' ') : []);
 
         /* ---------- drawing ---------- */
+        const drawCode = (cv, q, x0, y0, m) => {
+            const side = (q.size + 8) * m;
+            cv.fillRect(x0, y0, side, side, '#ffffff');
+            for (let y = 0; y < q.size; y++) {
+                for (let x = 0; x < q.size;) {
+                    let e = x;
+                    while (e < q.size && q.get(e, y)) e++;
+                    if (e > x) cv.fillRect(x0 + (x + 4) * m, y0 + (y + 4) * m, (e - x) * m, m, '#000000');
+                    x = e + 1;
+                }
+            }
+        };
+        /** The code for the phone, left; which hotspot, right. */
+        const phonePage = (cv, t) => {
+            if (phone.url) {
+                if (!phoneCode || phoneCode.url !== phone.url) phoneCode = { url: phone.url, q: qr.encode(Buffer.from(phone.url), { version: 5, ecl: 'M' }) };
+                drawCode(cv, phoneCode.q, 60, 140, 7);
+            } else {
+                cv.roundRect(60, 140, 315, 315, 12, t.track);
+                (phone.error ? ['Not possible now:', phone.error.slice(0, 28)] : ['No hotspot.', 'Connect the car', 'and the phone first.']).forEach((l, i) => cv.text(l, 84, 270 + i * 34, 24, t.text));
+            }
+            const list = networks();
+            if (list.length > 1) G.segment(cv, t, 1204, 140, 346, 52, list.map((n) => ({ label: n.name, on: phone.ip === n.ip && phone.on, run: phoneAt(n.ip), key: 'net' + n.name })));
+            else if (list.length) cv.text(list[0].name, 1210, 172, 24, t.text);
+            if (!door()) ['Install "Phone door" from', 'the Store: without it the', 'phone cannot reach the car.'].forEach((l, i) => cv.text(l, 1210, 240 + i * 32, 24, t.warn));
+        };
         const resultLine = (cv, t, id, x, y) => {
             const r = results[id], c = !r || busy === id ? t.dim : r.ok === null ? t.warn : r.ok ? '#3ecf6b' : t.crit;
             cv.circle(x + 10, y - 8, 9, c);
@@ -394,27 +436,33 @@ mgu.run({
                 cv.text((market.error ? 'No connection: ' + market.error : age === null ? 'Connecting...' : 'Live') + (age > 5 ? ', prices ' + (age < 120 ? age + ' s' : Math.round(age / 60) + ' min') + ' old' : '') + '. Source: Kraken' + (m.token ? ', token that follows the share' : ''), 762, 502, 20, t.dim);
             },
             (cv, t) => {
-                G.segment(cv, t, 60, 52, 520, 56, [['Off', null], ['Live table', 'table'], ['Black horse', 'picture']].map((q) => ({ label: q[0], on: board.kind === q[1], run: showCluster(q[1]), key: 'cluster' + q[0] })));
+                G.segment(cv, t, 60, 52, 640, 56, [['Off', null], ['Live table', 'table'], ['Black horse', 'horse'], ['My picture', 'mine']].map((q) => ({ label: q[0], on: view === q[1], run: showCluster(q[1]), key: 'cluster' + q[0] })));
                 const said = !board.on && results.cluster && !results.cluster.ok ? results.cluster.text : board.state;
-                if (board.on || said !== 'off') {
-                    cv.circle(620, 81, 9, board.shown ? '#3ecf6b' : t.warn);
-                    cv.text(said.charAt(0).toUpperCase() + said.slice(1), 642, 90, 24, t.text);
+                if (board.on || (said !== 'off' && view !== 'mine')) {
+                    cv.circle(740, 81, 9, board.shown ? '#3ecf6b' : t.warn);
+                    cv.text(said.charAt(0).toUpperCase() + said.slice(1), 762, 90, 24, t.text);
                 }
                 if (board.shown && results.cluster && results.cluster.ok === null) {
-                    cv.text('Do you see it?', 1080, 90, 26, t.dim);
+                    cv.text('Do you see it?', 1110, 90, 26, t.dim);
                     btn(cv, t, 1270, 50, 130, 'Yes', () => set('cluster', true, 'seen in the car'), 'cyes');
                     btn(cv, t, 1415, 50, 130, 'No', () => set('cluster', false, 'accepted, but not seen'), 'cno');
                 }
                 const x = (1600 - cluster.W) / 2, y = 140;
-                if (board.kind === 'table') cluster.table(cv, x, y, cells());
-                else if (board.kind === 'picture') cv.image(HORSE_ID, x, y, cluster.W, Math.round(cluster.W * horse.h / horse.w), 12);
+                const still = view === 'horse' ? horse : view === 'mine' ? photo : null;
+                if (view === 'mine') phonePage(cv, t);
+                if (view === 'table') cluster.table(cv, x, y, cells());
+                else if (still) cv.image(still.id, x, y, cluster.W, Math.round(cluster.W * still.h / still.w), 12);
+                else if (view === 'mine') {
+                    cv.roundRect(x, y, cluster.W, 335, 12, t.track);
+                    ['1.  Put the phone and the car on the same hotspot', '2.  Scan the code with the phone', '3.  Choose a picture and send it'].forEach((l, i) => cv.text(l, x + 60, y + 118 + i * 56, 26, t.text));
+                }
                 else {
                     cv.roundRect(x, y, cluster.W, cluster.H, 24, t.track);
                     cv.text('To see it in the car, choose there:', 800, y + 140, 26, t.text, { align: 'center' });
                     cv.text('Instrument cluster > Central display area > Map view', 800, y + 182, 24, t.dim, { align: 'center' });
                     return;
                 }
-                cv.text('Preview', x - 24, y + 30, 22, t.dim, { align: 'right' });
+                if (view !== 'mine') cv.text('Preview', x - 24, y + 30, 22, t.dim, { align: 'right' });
             },
             (cv, t) => {
                 const lines = report(), text = lines.filter((l) => !/^(System|Live data):/.test(l)).join('\n');
@@ -425,16 +473,7 @@ mgu.run({
                     if (b.length > room) b = b.slice(0, room);
                     code = { text, q: qr.encode(b, { version: QR_VERSION, ecl: 'L' }) };
                 }
-                const q = code.q, m = 4, side = (q.size + 8) * m;
-                cv.fillRect(60, 80, side, side, '#ffffff');
-                for (let y = 0; y < q.size; y++) {
-                    for (let x = 0; x < q.size;) {
-                        let e = x;
-                        while (e < q.size && q.get(e, y)) e++;
-                        if (e > x) cv.fillRect(60 + (x + 4) * m, 80 + (y + 4) * m, (e - x) * m, m, '#000000');
-                        x = e + 1;
-                    }
-                }
+                drawCode(cv, code.q, 60, 80, 4);
                 cv.text('Scan with your phone to copy the results', 540, 110, 28, t.text, { font: 'bold' });
                 lines.slice(1, SHOWN).forEach((l, i) => cv.text(l.length > 78 ? l.slice(0, 75) + '...' : l, 540, 143 + i * 25, 20, t.dim));
             },

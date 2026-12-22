@@ -307,6 +307,26 @@ const tests = {
         assert.notStrictEqual(w.tiles({ w: W, h: H, data })[0].data, p[0].data);
         assert.strictEqual(w.tiles({ w: 1024, h: H, data }).length, 1);
     },
+    'phone: only with the key, a picture arrives, errors, closed after stop': async () => {
+        const { Phone, networks, PAGE } = require(path.join(A, 'phone')), got = [], lan = (a) => [{ family: 'IPv4', address: a }];
+        const p = new Phone({ port: 0, onPicture: (b) => { if (b.length < 9) throw new Error('not a JPEG'); got.push(b); } });
+        const ask = (u, method, body) => new Promise((ok) => { const m = /:(\d+)(.*)$/.exec(u); const q = http.request({ host: '127.0.0.1', port: m[1], path: m[2], method: method || 'GET' }, (r) => { let t = ''; r.on('data', (d) => { t += d; }); r.on('end', () => ok([r.statusCode, t])); }); q.on('error', (e) => ok([e.code])); q.end(body); });
+        assert(await p.start('127.0.0.1')); const url = p.url, base = url.slice(0, url.lastIndexOf('/') + 1);
+        assert(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}$/.test(url));
+        assert.deepStrictEqual(await ask(url), [200, PAGE]);
+        for (const bad of ['', 'x', 'f'.repeat(32), url.slice(-32) + '?a']) { assert.strictEqual((await ask(base + bad))[0], 404); assert.strictEqual((await ask(base + bad, 'POST', Buffer.alloc(99)))[0], 404); }
+        assert.deepStrictEqual([await ask(url, 'POST', Buffer.alloc(300000, 7)), got.length, got[0].length], [[200, 'ok'], 1, 300000]);
+        assert.deepStrictEqual([await ask(url, 'POST', 'x'), (await ask(url, 'PUT', 'x'))[0]], [[400, 'not a JPEG'], 405]);
+        const big = (await ask(url, 'POST', Buffer.alloc(3 * 1048576)))[0]; assert(big === 413 || /ECONN|EPIPE/.test(big), String(big)); assert.strictEqual(got.length, 1);
+        assert(await p.start('127.0.0.1')); assert.strictEqual(p.url.slice(-32), url.slice(-32));          // the same key: the phone's page goes on working
+        const last = p.url; p.stop(); assert.deepStrictEqual([p.on, p.url, (await ask(last))[0]], [false, null, 'ECONNREFUSED']);
+        const dir = path.join(tmp, 'uplink') + path.sep, put = (n, o) => fs.writeFileSync(dir + n, JSON.stringify(o)); fs.mkdirSync(dir);
+        put('lease.json', { interface: 'wlan1', ip: '172.20.10.3', router: '172.20.10.1' }); put('status.json', { device: { kind: 'wifi' } });
+        const both = { wlan_bridge: lan('192.168.10.1'), eth0: lan('160.48.199.99') };
+        assert.deepStrictEqual(networks({ dir, interfaces: both }).map((n) => n.ip), ['172.20.10.3', '192.168.10.1']);
+        put('status.json', { device: { kind: 'usb' } }); assert.deepStrictEqual(networks({ dir, interfaces: both }).map((n) => n.ip), ['192.168.10.1']);
+        const script = /<script>([^]*)<\/script>/.exec(PAGE)[1]; new (require('vm').Script)(script);
+    },
     'market: prices, history, errors, stop': async () => {
         const { Market, LIST, money } = require(path.join(A, 'market')), asked = [], wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
         assert.deepStrictEqual([money(1234567.891, 2), money(999, 0), money(0.5, 4)], ['1,234,567.89', '999', '0.5000']);

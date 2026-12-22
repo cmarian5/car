@@ -12,5 +12,11 @@
       "shared": ["kit/runtime", "kit/platform", "kit/localization", "kit/tools/build.py", "kit/tools/pack_data.py",
         "kit/tools/localize.py", "kit/tools/locale-revisions.json", "kit/tools/oapgen"]
     }
-  }
+  },
+  "tools": [{
+    "id": "cm-phone-door", "path": "native/cm_phone_door", "version": "0.1.0", "title": "Phone door",
+    "description": "Lets a phone on the hotspot send a picture to Hello World. Opens one port in the firewall, only while the app shows its QR code",
+    "mguHmi": ["ID7"],
+    "service": { "exec": "cm-phone-door", "user": "root" }
+  }]
 }
