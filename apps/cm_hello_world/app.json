@@ -1,0 +1,24 @@
+{
+  "id": "cm_hello_world",
+  "title": "Hello World",
+  "description": "First test app: a greeting, a tap counter and live speed and rpm",
+  "version": "0.1.0",
+  "vendor": "custom",
+  "loggingId": "OAH1",
+  "iconGlyph": "HI",
+  "mguHmi": ["ID7"],
+  "signals": {
+    "de.bmw.infotainment.vehicle.CDS": { "statusEngineSpeed2": "rs" },
+    "de.bmw.infotainment.vehicle.Vehicle2": { "statusCarSpeed2": "rs" }
+  },
+  "screens": [
+    { "name": "MAIN", "kind": "canvas", "title": "Hello World",
+      "buttons": [["BTN_HELLO", "Say hello"], ["BTN_SETTINGS", "Settings"]] }
+  ],
+  "settings": [
+    { "key": "theme", "label": "Colour theme", "type": "choice", "default": "m_tricolour",
+      "options": [["m_tricolour", "M Tricolour"], ["m_red", "M Red"], ["ice", "Ice White"], ["amber", "Night Amber"]] },
+    { "key": "demo", "label": "Demo data", "type": "choice", "default": "auto",
+      "options": [["auto", "Auto"], ["on", "Always"], ["off", "Never"]] }
+  ]
+}
