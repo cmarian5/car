@@ -7,6 +7,7 @@ const path = require('path');
 const A = path.join(__dirname, '..', 'apps', 'cm_hello_world');
 const sound = require(path.join(A, 'sound')), probe = require(path.join(A, 'probe')), Inputs = require(path.join(A, 'inputs'));
 const Recorder = require(path.join(A, 'recorder')), http = require('http');
+const picture = require(path.join(A, 'picture')), { Canvas } = require('../kit/runtime/canvas'), rec = require('../kit/runtime/record'), zlib = require('zlib');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-test-'));
 
 function player(over) {
@@ -128,6 +129,40 @@ const tests = {
         assert(r.size() <= 2040 && r.size(r.old) <= 2040); assert.strictEqual(r.recent.length, 300);
         const bad = new Recorder(path.join(tmp, 'nowhere'), { batch: 1 });
         bad.add({ rpm: 900 }, 0); assert(/ENOENT/.test(bad.error));
+    },
+    'picture: every PNG colour type and row filter': async () => {
+        const chunk = (n, b) => { const l = Buffer.alloc(4); l.writeUInt32BE(b.length, 0); return Buffer.concat([l, Buffer.from(n), b, Buffer.alloc(4)]); };
+        const png = (w, h, type, raw, extra) => { const i = Buffer.alloc(13); i.writeUInt32BE(w, 0); i.writeUInt32BE(h, 4); i[8] = 8; i[9] = type;
+            return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', i)].concat(extra || [], chunk('IDAT', zlib.deflateSync(Buffer.from(raw))), chunk('IEND', Buffer.alloc(0)))); };
+        const px = async (b) => Array.from((await picture.decode(b)).data);
+        assert.deepStrictEqual(await px(png(1, 1, 2, [0, 1, 2, 3])), [1, 2, 3, 255]);
+        assert.deepStrictEqual(await px(png(1, 1, 6, [0, 200, 100, 50, 0])), [0, 0, 0, 255]);
+        assert.deepStrictEqual(await px(png(1, 1, 4, [0, 9, 255])), [9, 9, 9, 255]);
+        assert.deepStrictEqual(await px(png(1, 1, 3, [0, 1], [chunk('PLTE', Buffer.from([0, 0, 0, 7, 8, 9]))])), [7, 8, 9, 255]);
+        // grey 2 x 5, a row per filter: none, sub, up, average, paeth
+        const g = (await px(png(2, 5, 0, [0, 10, 20, 1, 5, 5, 2, 1, 1, 3, 1, 1, 4, 1, 1]))).filter((v, i) => i % 4 === 0);
+        assert.deepStrictEqual(g, [10, 20, 5, 10, 6, 11, 4, 8, 5, 9]);
+        await fails(picture.decode(png(1, 1, 2, Buffer.alloc(100000))), /damaged/);
+        await fails(picture.decode(png(1, 1, 2, [0, 1])), /damaged/);
+        await fails(picture.decode(png(2000, 1, 2, [0])), /at most 1024/);
+        await fails(picture.decode(Buffer.from([0xff, 0xd8, 0xff])), /JPEG/);
+        await fails(picture.decode(Buffer.from('<html>')), /not a PNG/);
+    },
+    'picture: loaded over a connection and drawn': async () => {
+        const src = new Canvas(8, 4).clear('#ff8000'), srv = http.createServer((q, r) => { if (q.url !== '/a.png') r.statusCode = 404; r.end(src.png()); });
+        await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+        const base = 'https://127.0.0.1:' + srv.address().port, p = await picture.load(base + '/a.png', http.get);
+        await fails(picture.load(base + '/b.png', http.get), /answer 404/);
+        await new Promise((ok) => srv.close(ok));
+        assert.deepStrictEqual([p.w, p.h, p.kb], [8, 4, 1]);
+        rec.setImage(1, p.w, p.h, p.data);
+        const r = new rec.Recorder(40, 40).clear('#000000'); r.image(1, 10, 10, 16, 8, 3);
+        const cv = new Canvas(40, 40); rec.play(r.words(), cv);
+        const at = (x, y) => Array.from(cv.d.slice((y * 40 + x) * 4, (y * 40 + x) * 4 + 3));
+        assert.deepStrictEqual([at(18, 14), at(5, 5), at(30, 14)], [[255, 128, 0], [0, 0, 0], [0, 0, 0]]);
+        // what mgu-render/1 gets: x y w h radius id
+        const w = Array.from(r.words()).slice(-7), f = Array.from(new Float32Array(new Uint32Array(w).buffer));
+        assert.deepStrictEqual([w[0], f[1], f[2], f[3], f[4], f[5], w[6]], [18, 10, 10, 16, 8, 3, 1]);
     },
     'wheel and buttons': () => {
         const i = new Inputs();

@@ -10,11 +10,13 @@ const Inputs = require('./inputs');
 const sound = require('./sound');
 const probe = require('./probe');
 const Recorder = require('./recorder');
+const picture = require('./picture');
+const { setImage, dropImage } = require('./kit/record');
 
-const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Microphone', 'System', 'Report'];
-const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', storage: 'Storage', internet: 'Internet', get: 'API GET', post: 'API POST' };
+const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Microphone', 'System', 'Picture', 'Report'];
+const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', storage: 'Storage', internet: 'Internet', get: 'API GET', post: 'API POST', picture: 'Picture' };
 const PAD = { x: 1090, y: 120, w: 466, h: 340 };
-const QR_VERSION = 20, SHOWN = 11;     // report lines on the page; the code holds the rest too
+const QR_VERSION = 20, SHOWN = 12;     // report lines on the page; the code holds the rest too
 
 mgu.run({
     async start(ctx) {
@@ -26,7 +28,7 @@ mgu.run({
         const recording = () => ctx.settings.get('record') !== false;
         // live values once a second while the app runs, its screen shown or not
         setInterval(() => { if (recording()) recorder.add(car.data(), Date.now()); else recorder.flush(); }, 1000);
-        let page = 0, hellos = 0, busy = null, finger = null, names = [], mics = [], services = [], code = { text: null, q: null };
+        let page = 0, hellos = 0, busy = null, finger = null, names = [], mics = [], services = [], code = { text: null, q: null }, pic = null;
         const results = {};     // test -> { ok: true | false | null (unsure), text }
 
         const set = (id, ok, text) => {
@@ -68,6 +70,14 @@ mgu.run({
         const get = run('get', async () => { set('get', true, 'answer came back in ' + await probe.apiGet() + ' ms'); });
         const post = run('post', async () => { set('post', true, 'message sent and returned in ' + await probe.apiPost() + ' ms'); });
 
+        const show = run('picture', async () => {
+            const p = await picture.load(), old = pic;
+            pic = { id: old ? old.id + 1 : 1, w: p.w, h: p.h };
+            setImage(pic.id, p.w, p.h, p.data);
+            if (old) dropImage(old.id);
+            set('picture', true, p.w + ' x ' + p.h + ', ' + p.kb + ' KB, loaded in ' + p.loadMs + ' ms, decoded in ' + p.decodeMs + ' ms');
+        });
+
         signals.watch('de.bmw.infotainment.controlelements.FrontCCU', '1', {
             statusRotaryEncoderState: (v) => inputs.knob(v), statusPushButtonsState: (v) => inputs.pushButtons(v),
         }, log).then((s) => { if (s.error) log.warn('controller: ' + s.error); });
@@ -82,7 +92,7 @@ mgu.run({
         const open = (i) => { page = (i + TABS.length) % TABS.length; finger = null; };
         ctx.onTab(open);
         // the HMI's own buttons, for a unit without the GPU renderer: they run the page's first test
-        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, () => {}];
+        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, () => {}];
         ui.onClick('BTN_RUN', () => MAIN_ACTION[page]());
         ui.onClick('BTN_PAGE', () => open(page + 1));
         ctx.hideButton('BTN_RUN');
@@ -180,6 +190,14 @@ mgu.run({
                         const x = 60 + (i % 2) * 740, y = 350 + Math.floor(i / 2) * 48;
                         cv.text(r[0], x, y, 26, t.dim); cv.text(String(r[1]), x + 260, y, 26, t.text);
                     });
+            },
+            (cv, t) => {
+                btn(cv, t, 60, 60, 300, pic ? 'Load again' : 'Load picture', show, 'picture', true);
+                resultLine(cv, t, 'picture', 390, 99);
+                const box = { x: 60, y: 140, w: 1480, h: 360 };
+                if (!pic) { cv.roundRect(box.x, box.y, box.w, box.h, 12, t.track); return; }
+                const k = Math.min(box.w / pic.w, box.h / pic.h), w = pic.w * k, h = pic.h * k;
+                cv.image(pic.id, box.x + (box.w - w) / 2, box.y + (box.h - h) / 2, w, h, 12);
             },
             (cv, t) => {
                 const lines = report(), text = lines.filter((l) => !/^(System|Live data):/.test(l)).join('\n');

@@ -14,8 +14,8 @@
  * opts.native: ask for mgu-render's own dialect (mgu-render/1, the Store's renderer). There touch
  * claims and the controller grab work on one connection, and X_STATE says when the renderer has
  * the app on screen. A renderer that does not speak it answers READY alone and the connection
- * stays in the upstream dialect. Pixel images (op 18) are upstream only: an app that draws them
- * (Doom) connects without opts.native.
+ * stays in the upstream dialect. Pictures (op 18, record.js setImage) are sent in
+ * mgu-render/1 only; any other renderer draws nothing in their place.
  */
 const net = require('net');
 const fs = require('fs');
@@ -30,10 +30,10 @@ const SOCKET = SOCKETS[0];
 // without this the app finds no renderer, draws in software and gets no touch)
 const isPipe = (p) => process.platform === 'win32' && String(p).toLowerCase().indexOf('\\\\.\\pipe\\') === 0;
 const isSocket = (p) => { if (isPipe(p)) return true; try { return fs.statSync(p).isSocket(); } catch (e) { return false; } };
-const M = { HELLO: 1, PLACE: 2, SHOW: 3, ATLAS: 4, RAMP: 5, LAYER: 6, FRAME: 7, DROP_LAYER: 8, IMAGE: 9, GRAB: 10 };
+const M = { HELLO: 1, PLACE: 2, SHOW: 3, ATLAS: 4, RAMP: 5, LAYER: 6, FRAME: 7, DROP_LAYER: 8, GRAB: 10 };
 const E = { READY: 101, TICK: 102, ERROR: 103, STATS: 104, CCU: 105 };
 // touch (mgu-render, IterioDev's mgu-renderd): message 9 is CLAIM there; 105 and 106 come back as TOUCH and CLOSED
-const CLAIM = 9, TOUCH = 105, CLOSED = 106;
+const CLAIM = 9, IMAGE = 10, DROP_IMAGE = 11, TOUCH = 105, CLOSED = 106;
 // mgu-render/1 (mgu-store native/mgu-render/PROTOCOL.md)
 const X = { MODE: 0x4d520001, GRAB: 0x4d520002, WHEEL: 0x4d520006, READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103 };
 const X_MODE_LAYER = 1;
@@ -332,14 +332,14 @@ class RenderClient extends EventEmitter {
         if (r.layersUsed || r.sublayers) (r.layersUsed || r.sublayers).forEach((id) => this._ensureLayer(id));
         if (r.images) r.images.forEach((id) => this._ensureImage(id));
     }
-    /** upload a pixel image when this connection hasn't got its current version */
+    /** upload a picture when this connection hasn't got its current version */
     _ensureImage(id) {
-        if (this.native) { if (!this.imgWarned) { this.imgWarned = true; this.log.warn('renderd: pixel images need the upstream dialect'); } return; }
+        if (!this.native) { if (!this.imgWarned) { this.imgWarned = true; this.log.warn('renderd: pictures need mgu-render/1'); } return; }
         const im = rec.imageById.get(id);
         if (!im || !im.data) return;
         if (this.sent.image.get(id) === im.ver) return;
         const n = im.w * im.h * 4, b = this._imageBuf(8 + 12 + n);
-        b.writeUInt32LE(M.IMAGE, 0); b.writeUInt32LE(12 + n, 4);
+        b.writeUInt32LE(IMAGE, 0); b.writeUInt32LE(12 + n, 4);
         b.writeUInt32LE(id, 8); b.writeUInt32LE(im.w, 12); b.writeUInt32LE(im.h, 16);
         Buffer.from(im.data.buffer, im.data.byteOffset, n).copy(b, 20);
         this._write(b);
@@ -364,7 +364,9 @@ class RenderClient extends EventEmitter {
         if (!this.ready || !this.placement) return false;
         this._ensureRes(r);
         this.waiting = true;
-        return this._write(msg(M.FRAME, words(r.words())));
+        const ok = this._write(msg(M.FRAME, words(r.words())));
+        this.sent.image.forEach((v, id) => { if (!rec.imageById.has(id)) { this.sent.image.delete(id); this._write(this._u32msg(DROP_IMAGE, [id])); } });
+        return ok;
     }
 }
 
