@@ -5,12 +5,19 @@ Unofficial apps for BMW iDrive 7 head units (MGU), installed with the
 
 | App | What it does |
 |---|---|
-| Hello World (`cm_hello_world`) | Test app: live car data, and tests for the controller, touch, sound, microphone access, storage and internet, with the results as a QR code. Sends nothing to the car's control units; plays a test tone and goes online only when you press the button. |
+| Hello World (`cm_hello_world`) | Test app: live car data, and tests for the controller, touch, sound, microphone access, storage, internet and API GET / POST, with the results as a QR code. Sends nothing to the car's control units; plays a test tone and goes online only when you press the button. |
 
 ## Install
 
 In the Store: **Sources > Add source**, enter `cmarian5/car`, choose **Branch** and `main`, then install the app.
 The head unit builds it with the BMW SDK already on it. This repository contains no BMW SDK files.
+
+## Data
+
+While Hello World runs with the engine on, it records speed, rpm, coolant, oil and gear once a second in its own folder
+on the head unit (`live-data.csv`, at most two files of 1 MB). Nothing of it is sent anywhere. Turn it off with
+**Settings > Record live data**, or press **Delete** on the Data page. The API tests send a fixed message to
+`postman-echo.com`.
 
 ## Credits
 

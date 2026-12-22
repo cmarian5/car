@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const A = path.join(__dirname, '..', 'apps', 'cm_hello_world');
 const sound = require(path.join(A, 'sound')), probe = require(path.join(A, 'probe')), Inputs = require(path.join(A, 'inputs'));
+const Recorder = require(path.join(A, 'recorder')), http = require('http');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-test-'));
 
 function player(over) {
@@ -91,6 +92,42 @@ const tests = {
         const i = new Inputs(), bad = { frontRotaryEncoderOperation: 65535, frontRotaryEncoderPushButton: 'SIGNAL_UNGUELTIG', frontRotaryEncoderDeflection: 15 };
         i.knob(bad); i.knob({ frontRotaryEncoderOperation: 5, frontRotaryEncoderPushButton: 15, frontRotaryEncoderDeflection: 15 }); i.knob(bad); i.knob(null);
         assert.deepStrictEqual(i.seen, {});
+    },
+    'api: GET and POST over a real connection': async () => {
+        const got = [];
+        const srv = http.createServer((q, r) => { let b = ''; q.on('data', (c) => { b += c; }); q.on('end', () => {
+            got.push(q.method + ' ' + q.url + ' ' + b);
+            r.end(q.url === '/bad' ? '<html>' : q.url === '/big' ? JSON.stringify('x'.repeat(70000)) : JSON.stringify({ args: { test: 'hello' }, json: b ? JSON.parse(b) : null })); }); });
+        await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+        const base = 'https://127.0.0.1:' + srv.address().port, call = (u, b) => probe.api(u.replace('https://postman-echo.com', base), b, http.request);
+        assert(await probe.apiGet(call) >= 0); assert(await probe.apiPost(call) >= 0);
+        assert.deepStrictEqual(got, ['GET /get?test=hello ', 'POST /post {"message":"hello"}']);
+        await fails(call(base + '/bad'), /not JSON/);
+        await fails(call(base + '/big'), /too large/);
+        await new Promise((ok) => srv.close(ok));
+        await fails(call(base + '/get'), /ECONNREFUSED/);
+        await fails(probe.apiGet(async () => ({ status: 500, json: {} })), /status 500/);
+    },
+    'recorder: writes batches, skips demo and a car that is off': () => {
+        const d = path.join(tmp, 'rec'); fs.mkdirSync(d);
+        const r = new Recorder(d, { batch: 2 }), v = { speed: 50.04, rpm: 2000, coolant: 90, oil: undefined, gear: 3 };
+        assert(!r.add(Object.assign({ demo: true }, v), 0)); assert(!r.add({ speed: 0, rpm: 0 }, 0)); assert(!r.add({}, 0));
+        assert.strictEqual(r.bytes(), 0);
+        assert(r.add(v, 0)); assert.strictEqual(r.bytes(), 0);
+        r.add(v, 1000);
+        assert.strictEqual(fs.readFileSync(r.file, 'utf8'), 'time,speed,rpm,coolant,oil,gear\n1970-01-01T00:00:00.000Z,50,2000,90,,3\n1970-01-01T00:00:01.000Z,50,2000,90,,3\n');
+        r.add(v, 2000); r.add({ speed: 0, rpm: 0 }, 3000);           // switched off: the rest is saved
+        assert.strictEqual(fs.readFileSync(r.file, 'utf8').trim().split('\n').length, 4);
+        r.clear(); assert.strictEqual(r.bytes(), 0); assert.strictEqual(r.count, 0);
+    },
+    'recorder: stays within two files, and a full disk is no crash': () => {
+        const d = path.join(tmp, 'rec2'); fs.mkdirSync(d);
+        const r = new Recorder(d, { maxBytes: 2000 });
+        for (let i = 0; i < 1000; i++) r.add({ speed: 10, rpm: 1000 }, i * 1000);
+        assert.deepStrictEqual(fs.readdirSync(d).sort(), ['live-data-old.csv', 'live-data.csv']);
+        assert(r.size() <= 2040 && r.size(r.old) <= 2040); assert.strictEqual(r.recent.length, 300);
+        const bad = new Recorder(path.join(tmp, 'nowhere'), { batch: 1 });
+        bad.add({ rpm: 900 }, 0); assert(/ENOENT/.test(bad.error));
     },
     'wheel and buttons': () => {
         const i = new Inputs();

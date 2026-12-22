@@ -1,8 +1,8 @@
 {
   "id": "cm_hello_world",
   "title": "Hello World",
-  "description": "Test app: live car data, and tests for buttons, touch, sound, microphone, storage and internet",
-  "version": "0.2.0",
+  "description": "Test app: live car data recorded once a second, and tests for buttons, touch, sound, microphone, storage, internet and web APIs",
+  "version": "0.3.0",
   "vendor": "custom",
   "loggingId": "OAH1",
   "iconGlyph": "HI",
@@ -74,6 +74,12 @@
     }
   ],
   "settings": [
+    {
+      "key": "record",
+      "label": "Record live data",
+      "type": "bool",
+      "default": true
+    },
     {
       "key": "theme",
       "label": "Colour theme",

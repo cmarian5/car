@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const https = require('https');
+const { URL } = require('url');      // (no global in Node 8)
 
 const CATALOG = '/etc/oap/someip/someip-interfaces.json';
 const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return null; } };
@@ -56,6 +57,44 @@ function internet(get) {
     });
 }
 
+/** One JSON request over https: { status, json, ms }. body (an object) makes it a POST. */
+function api(url, body, request) {
+    return new Promise((resolve, reject) => {
+        const u = new URL(url), data = body ? Buffer.from(JSON.stringify(body)) : null, t0 = Date.now();
+        const headers = data ? { Accept: 'application/json', 'Content-Type': 'application/json', 'Content-Length': data.length } : { Accept: 'application/json' };
+        let timer = null;
+        const end = (e, v) => { clearTimeout(timer); if (e) reject(e); else resolve(v); };
+        const req = (request || https.request)({ hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search, method: data ? 'POST' : 'GET', headers }, (res) => {
+            const parts = [];
+            let size = 0;
+            res.on('data', (c) => { size += c.length; if (size > 65536) { req.abort(); end(new Error('answer too large')); } else parts.push(c); });
+            res.on('error', end);
+            res.on('aborted', () => end(new Error('connection lost')));
+            res.on('end', () => {
+                let json;
+                try { json = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch (e) { end(new Error('answer ' + res.statusCode + ' is not JSON')); return; }
+                end(null, { status: res.statusCode, json, ms: Date.now() - t0 });
+            });
+        });
+        timer = setTimeout(() => { req.abort(); end(new Error('no answer in 8 s')); }, 8000);
+        req.on('error', end);
+        req.end(data || undefined);
+    });
+}
+
+/** GET and POST against a public echo service: a fixed message goes out and has to come back. No car data. */
+const ECHO = 'https://postman-echo.com';
+async function apiGet(call) {
+    const r = await (call || api)(ECHO + '/get?test=hello');
+    if (r.status !== 200 || !r.json.args || r.json.args.test !== 'hello') throw new Error('wrong answer, status ' + r.status);
+    return r.ms;
+}
+async function apiPost(call) {
+    const r = await (call || api)(ECHO + '/post', { message: 'hello' });
+    if (r.status !== 200 || !r.json.json || r.json.json.message !== 'hello') throw new Error('wrong answer, status ' + r.status);
+    return r.ms;
+}
+
 function system() {
     const mb = (b) => Math.round(b / 1048576);
     return {
@@ -64,4 +103,4 @@ function system() {
     };
 }
 
-module.exports = { microphones, interfaces, storage, internet, system };
+module.exports = { microphones, interfaces, storage, internet, api, apiGet, apiPost, system };

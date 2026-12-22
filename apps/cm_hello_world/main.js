@@ -9,11 +9,12 @@ const qr = require('./kit/qr');
 const Inputs = require('./inputs');
 const sound = require('./sound');
 const probe = require('./probe');
+const Recorder = require('./recorder');
 
-const TABS = ['Home', 'Inputs', 'Sound', 'Microphone', 'System', 'Report'];
-const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', storage: 'Storage', internet: 'Internet' };
+const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Microphone', 'System', 'Report'];
+const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', storage: 'Storage', internet: 'Internet', get: 'API GET', post: 'API POST' };
 const PAD = { x: 1090, y: 120, w: 466, h: 340 };
-const QR_VERSION = 20, SHOWN = 9;     // report lines on the page; the code holds the rest too
+const QR_VERSION = 20, SHOWN = 11;     // report lines on the page; the code holds the rest too
 
 mgu.run({
     async start(ctx) {
@@ -21,6 +22,10 @@ mgu.run({
         const car = new Car(ctx, ['rpm', 'speed', 'temps', 'gear']);
         const parked = require('./kit/parked').watch(ctx, log);
         const inputs = new Inputs();
+        const recorder = new Recorder(ctx.dataDir);
+        const recording = () => ctx.settings.get('record') !== false;
+        // live values once a second while the app runs, its screen shown or not
+        setInterval(() => { if (recording()) recorder.add(car.data(), Date.now()); else recorder.flush(); }, 1000);
         let page = 0, hellos = 0, busy = null, finger = null, names = [], mics = [], services = [], code = { text: null, q: null };
         const results = {};     // test -> { ok: true | false | null (unsure), text }
 
@@ -37,7 +42,7 @@ mgu.run({
 
         const tone = run('tone', async () => {
             if (parked.moving()) { set('tone', false, 'only while the car stands still'); return; }
-            await sound.playTone(signals, { allowed: () => page === 2 && !parked.moving() && ui.isVisible('MAIN') !== false });
+            await sound.playTone(signals, { allowed: () => page === 3 && !parked.moving() && ui.isVisible('MAIN') !== false });
             set('tone', null, 'sent to the speakers. Did you hear it?');
         });
         const sources = run('sources', async () => {
@@ -60,13 +65,15 @@ mgu.run({
         });
         const storage = run('storage', async () => { probe.storage(ctx.dataDir); set('storage', true, 'saved and read back'); });
         const internet = run('internet', async () => { set('internet', true, 'online, ' + await probe.internet() + ' ms'); });
+        const get = run('get', async () => { set('get', true, 'answer came back in ' + await probe.apiGet() + ' ms'); });
+        const post = run('post', async () => { set('post', true, 'message sent and returned in ' + await probe.apiPost() + ' ms'); });
 
         signals.watch('de.bmw.infotainment.controlelements.FrontCCU', '1', {
             statusRotaryEncoderState: (v) => inputs.knob(v), statusPushButtonsState: (v) => inputs.pushButtons(v),
         }, log).then((s) => { if (s.error) log.warn('controller: ' + s.error); });
         ctx.wheel.onInput((s) => inputs.wheel(s));
         ctx.onTouch((phase, x, y) => {
-            if (phase === 1 && (page !== 1 || x < PAD.x || x > PAD.x + PAD.w || y < PAD.y || y > PAD.y + PAD.h)) return false;
+            if (phase === 1 && (page !== 2 || x < PAD.x || x > PAD.x + PAD.w || y < PAD.y || y > PAD.y + PAD.h)) return false;
             if (phase === 1) inputs.touch();
             finger = phase === 3 ? null : { x: Math.max(PAD.x, Math.min(PAD.x + PAD.w, x)), y: Math.max(PAD.y, Math.min(PAD.y + PAD.h, y)) };
             return true;
@@ -75,13 +82,14 @@ mgu.run({
         const open = (i) => { page = (i + TABS.length) % TABS.length; finger = null; };
         ctx.onTab(open);
         // the HMI's own buttons, for a unit without the GPU renderer: they run the page's first test
-        const MAIN_ACTION = [() => { hellos++; }, () => inputs.reset(), tone, mic, storage, () => {}];
+        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, () => {}];
         ui.onClick('BTN_RUN', () => MAIN_ACTION[page]());
         ui.onClick('BTN_PAGE', () => open(page + 1));
         ctx.hideButton('BTN_RUN');
 
         const report = () => ['Hello World ' + VERSION].concat(
             Object.keys(TESTS).map((id) => { const r = results[id]; return TESTS[id] + ': ' + (r ? (r.ok === null ? '? ' : r.ok ? 'OK ' : 'NO ') + r.text : '-'); }),
+            'Live data: ' + recorder.count + ' samples, ' + Math.ceil(recorder.bytes() / 1024) + ' KB' + (recorder.error ? ', ' + recorder.error : ''),
             'Inputs: ' + (Inputs.LIST.filter((i) => inputs.seen[i[0]]).map((i) => i[1]).join(', ') || '-'),
             (() => { const s = probe.system(); return 'System: node ' + s.node + ', user ' + s.user + ', groups ' + s.groups.join(' ') + ', memory ' + s.app + '/' + s.free + '/' + s.total + ' MB'; })(),
             mics.length ? 'Mics: ' + mics.join(', ') : [], services.length ? 'Services: ' + services.join(' ') : []);
@@ -103,6 +111,21 @@ mgu.run({
                 [['Speed', d.speed, 'km/h'], ['Engine', d.rpm, 'rpm'], ['Coolant', d.coolant, '°C'], ['Oil', d.oil, '°C']]
                     .forEach((s, i) => G.stat(cv, t, 60 + i * 375, 280, 355, 190, { label: s[0], value: s[1], decimals: 0, unit: s[2] }));
                 cv.text('Gear ' + (gear || '--'), 1540, 222, 32, t.dim, { align: 'right' });
+            },
+            (cv, t) => {
+                const now = Date.now(), r = recorder, pts = (k) => r.recent.filter((p) => G.isNum(p[k])).map((p) => [(p.t - now) / 1000, p[k]]);
+                const state = r.error ? 'Cannot save: ' + r.error : !recording() ? 'Off. Turn it on in Settings.' : car.data().demo ? 'Waiting for the car (demo is not recorded)'
+                    : r.recent.length && now - r.recent[r.recent.length - 1].t < 3000 ? 'Recording' : 'Waiting for the engine';
+                cv.circle(70, 92, 9, r.error ? t.crit : state === 'Recording' ? '#3ecf6b' : t.dim);
+                cv.text(state, 94, 101, 28, t.text, { font: 'bold' });
+                cv.text(r.count + ' samples since start, ' + Math.ceil(r.bytes() / 1024) + ' KB saved', 640, 101, 24, t.dim);
+                G.button(cv, t, 1340, 62, 200, 56, 'Delete', () => r.clear(), { key: 'delete', confirm: true });
+                [['speed', 'Speed, km/h', 60, 20], ['rpm', 'Engine, rpm', 820, 1000]].forEach((c) => {
+                    const p = pts(c[0]), top = Math.max.apply(null, p.map((q) => q[1]).concat(c[3] * 3));
+                    cv.text(c[1] + (G.isNum(r.top[c[0]]) ? '   highest ' + Math.round(r.top[c[0]]) : ''), c[2], 164, 24, t.dim);
+                    G.chart(cv, t, c[2], 178, 720, 310, { xMin: -300, xMax: 0, xStep: 60, xFmt: (v) => (v ? v / 60 + ' min' : 'now'), yMin: 0, yMax: Math.ceil(top / c[3]) * c[3],
+                        padLeft: 64, series: [{ pts: p, color: t.accent2, width: 3 }], empty: 'No data yet' });
+                });
             },
             (cv, t) => {
                 cv.text('Try each control. It lights up when the app receives it.', 60, 92, 26, t.dim);
@@ -144,8 +167,12 @@ mgu.run({
             (cv, t) => {
                 btn(cv, t, 60, 80, 300, 'Test storage', storage, 'storage');
                 btn(cv, t, 380, 80, 300, 'Test internet', internet, 'internet');
+                btn(cv, t, 800, 80, 300, 'API GET', get, 'get');
+                btn(cv, t, 1120, 80, 300, 'API POST', post, 'post');
                 resultLine(cv, t, 'storage', 60, 210);
                 resultLine(cv, t, 'internet', 60, 266);
+                resultLine(cv, t, 'get', 800, 210);
+                resultLine(cv, t, 'post', 800, 266);
                 const s = probe.system(), g = ctx.display && ctx.display.gpuStats;
                 [['Node.js', s.node], ['App user', s.user === null ? '--' : s.user], ['App memory', s.app + ' MB'],
                     ['Free memory', s.free + ' of ' + s.total + ' MB'], ['Processor cores', s.cpus], ['Drawing', cv.own ? 'GPU' + (g && g.fps ? ', ' + Math.round(g.fps) + ' fps' : '') : 'software']]
@@ -155,7 +182,7 @@ mgu.run({
                     });
             },
             (cv, t) => {
-                const lines = report(), text = lines.filter((l) => !/^System:/.test(l)).join('\n');
+                const lines = report(), text = lines.filter((l) => !/^(System|Live data):/.test(l)).join('\n');
                 if (code.text !== text) {
                     // the system line changes all the time: taken as it is when another result comes in
                     let b = Buffer.from(lines.join('\n'));
@@ -174,7 +201,7 @@ mgu.run({
                     }
                 }
                 cv.text('Scan with your phone to copy the results', 540, 110, 28, t.text, { font: 'bold' });
-                lines.slice(1, SHOWN).forEach((l, i) => cv.text(l.length > 78 ? l.slice(0, 75) + '...' : l, 540, 160 + i * 40, 22, t.dim));
+                lines.slice(1, SHOWN).forEach((l, i) => cv.text(l.length > 78 ? l.slice(0, 75) + '...' : l, 540, 156 + i * 35, 22, t.dim));
             },
         ];
         ctx.loop('MAIN', 10, () => {
