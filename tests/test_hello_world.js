@@ -1,0 +1,111 @@
+'use strict';
+// node tests/test_hello_world.js   (also on Node 8, the head unit's version)
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const A = path.join(__dirname, '..', 'apps', 'cm_hello_world');
+const sound = require(path.join(A, 'sound')), probe = require(path.join(A, 'probe')), Inputs = require(path.join(A, 'inputs'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-test-'));
+
+function player(over) {
+    const calls = [], answers = Object.assign({ getAudioFocus: () => ({ dynMediaPlayerError: 'OK', token: 7 }) }, over);
+    return {
+        calls, names: () => calls.map((c) => c.m).filter((m) => m !== 'heartBeat'),
+        proxy: async () => ({}), onAvailable: async (p, fn) => fn(true),
+        call: async (p, m, a) => { calls.push({ m, a }); return answers[m] ? answers[m](a) : { dynMediaPlayerError: 'OK' }; },
+    };
+}
+const opts = (o) => Object.assign({ dir: tmp, playMs: 60, waitMs: 200 }, o);
+const fails = async (p, re) => { let e = null; try { await p; } catch (x) { e = x; } assert(e && re.test(e.message), 'expected ' + re + ', got ' + (e && e.message)); };
+const left = () => fs.readdirSync(tmp).filter((n) => /^cm-tone-/.test(n));
+
+const tests = {
+    'tone is a quiet, valid WAV': () => {
+        const w = sound.makeWav(0.5);
+        assert.strictEqual(w.toString('latin1', 0, 4) + w.toString('latin1', 8, 12), 'RIFFWAVE');
+        assert.strictEqual(w.readUInt32LE(40), w.length - 44);
+        let peak = 0;
+        for (let i = 44; i < w.length; i += 2) peak = Math.max(peak, Math.abs(w.readInt16LE(i)));
+        assert(peak > 3000 && peak < 4000, 'peak ' + peak);
+        assert.strictEqual(w.readInt16LE(44), 0);
+    },
+    'tone plays, then gives the sound back and deletes its file': async () => {
+        let seen = false;
+        const s = player({ createPlaylist: (a) => { if (a.newPlaylist.length) seen = fs.existsSync(a.newPlaylist[0].metadata[2].value.stringValue); return { dynMediaPlayerError: 'OK' }; } });
+        await sound.playTone(s, opts());
+        assert(seen);
+        assert.deepStrictEqual(s.names(), ['getAudioFocus', 'createPlaylist', 'setCurrentItemPositionAndTime', 'createPlaylist', 'releaseAudioFocus']);
+        assert.deepStrictEqual(left(), []);
+    },
+    'a refused playlist still gives the sound back': async () => {
+        const s = player({ createPlaylist: () => ({ dynMediaPlayerError: 'NOPE' }) });
+        await fails(sound.playTone(s, opts()), /createPlaylist refused: NOPE/);
+        assert.strictEqual(s.names().pop(), 'releaseAudioFocus');
+        assert.deepStrictEqual(left(), []);
+    },
+    'leaving the page stops the tone': async () => {
+        const s = player(), t0 = Date.now();
+        await fails(sound.playTone(s, opts({ playMs: 5000, allowed: () => Date.now() - t0 < 100 })), /stopped/);
+        assert.strictEqual(s.names().pop(), 'releaseAudioFocus');
+    },
+    'no focus: nothing to give back': async () => {
+        const s = player({ getAudioFocus: () => ({ dynMediaPlayerError: 'BUSY' }) });
+        await fails(sound.playTone(s, opts()), /sound refused: BUSY/);
+        assert.deepStrictEqual(s.names(), ['getAudioFocus']);
+    },
+    'a missing or silent player says so': async () => {
+        await fails(sound.playTone(Object.assign(player(), { proxy: () => Promise.reject(new Error('x')) }), opts()), /not offered/);
+        await fails(sound.playTone(Object.assign(player(), { onAvailable: async () => {} }), opts()), /does not answer/);
+    },
+    'sources lists names and only asks': async () => {
+        const s = player({ getListMainSources: () => ({ amError: 0, listMainSources: [{ name: 'Radio' }, { name: 'OAPGenericMedia' }] }) });
+        assert.deepStrictEqual(await sound.sources(s, 200), ['OAPGenericMedia', 'Radio']);
+        assert.deepStrictEqual(s.names(), ['getListMainSources']);
+    },
+    'microphones: finds capture devices and access': () => {
+        const r = path.join(tmp, 'root');
+        ['', 'proc', 'proc/asound', 'dev', 'dev/snd'].forEach((d) => fs.mkdirSync(path.join(r, d)));
+        assert.strictEqual(probe.microphones(path.join(tmp, 'none')).list, null);
+        fs.writeFileSync(path.join(r, 'proc/asound/pcm'), '00-00: Out : Out : playback 1\n00-02: Mic In : Mic : capture 1\n01-00: Both : B : playback 1 : capture 1\n');
+        fs.writeFileSync(path.join(r, 'dev/snd/pcmC0D2c'), '');
+        assert.deepStrictEqual(probe.microphones(r), { tool: false, list: [{ dev: 'pcmC0D2c', name: 'Mic In', open: true }, { dev: 'pcmC1D0c', name: 'Both', open: false }] });
+    },
+    'interfaces keeps the audio ones': () => {
+        const f = path.join(tmp, 'cat.json'), out = path.join(tmp, 'out.json');
+        fs.writeFileSync(f, JSON.stringify({ interfaces: { 'a.CDS': {}, 'a.mediaplayer.MediaPlayer': { methods: {} }, 'org.am.X': {} } }));
+        assert.deepStrictEqual(probe.interfaces(out, f), { total: 3, names: ['a.mediaplayer.MediaPlayer', 'org.am.X'] });
+        assert.strictEqual(Object.keys(JSON.parse(fs.readFileSync(out, 'utf8'))).length, 2);
+        assert.throws(() => probe.interfaces(null, path.join(tmp, 'missing')), /not readable/);
+    },
+    'storage leaves nothing behind': () => { probe.storage(tmp); assert(!fs.existsSync(path.join(tmp, 'storage-test.txt'))); },
+    'knob: first message is no input, then turn, wrap, press, push': () => {
+        const i = new Inputs(), k = (p, b, d) => i.knob({ frontRotaryEncoderOperation: p, frontRotaryEncoderPushButton: b, frontRotaryEncoderDeflection: d });
+        k(65533, 'KEINE_BETAETIGUNG', 'MITTELSTELLUNG'); assert.deepStrictEqual(i.seen, {});
+        k(1, 0, 0); assert.strictEqual(i.turned, 4);
+        k(1, 'DREHGEBER_KURZ_GEDRUECKT', 0); k(1, 2, 0); k(1, 0, 'WEST_KURZ_GEDRUECKT'); k(1, 0, 7);
+        assert.deepStrictEqual(Object.keys(i.seen).sort(), ['down', 'left', 'long', 'press', 'turn']);
+        i.reset(); assert.deepStrictEqual(i.log, []);
+    },
+    'invalid controller values are ignored': () => {
+        const i = new Inputs(), bad = { frontRotaryEncoderOperation: 65535, frontRotaryEncoderPushButton: 'SIGNAL_UNGUELTIG', frontRotaryEncoderDeflection: 15 };
+        i.knob(bad); i.knob({ frontRotaryEncoderOperation: 5, frontRotaryEncoderPushButton: 15, frontRotaryEncoderDeflection: 15 }); i.knob(bad); i.knob(null);
+        assert.deepStrictEqual(i.seen, {});
+    },
+    'wheel and buttons': () => {
+        const i = new Inputs();
+        i.wheel({ menu: false, steps: 0, press: false }); i.wheel({ menu: true, steps: -1, press: false });
+        i.pushButtons({ frontOperationButton1: 0 }); i.pushButtons({ frontOperationButton1: 1 });
+        assert.deepStrictEqual(Object.keys(i.seen).sort(), ['buttons', 'roller', 'wheelMenu']);
+    },
+};
+(async () => {
+    let bad = 0;
+    for (const n of Object.keys(tests)) {
+        try { await tests[n](); console.log('ok   ' + n); } catch (e) { bad++; console.log('FAIL ' + n + '\n     ' + (e && e.stack)); }
+    }
+    const rm = (d) => { fs.readdirSync(d).forEach((n) => { const f = path.join(d, n); fs.lstatSync(f).isDirectory() ? rm(f) : fs.unlinkSync(f); }); fs.rmdirSync(d); };
+    rm(tmp);
+    console.log(process.version + ': ' + (Object.keys(tests).length - bad) + ' passed, ' + bad + ' failed');
+    process.exit(bad ? 1 : 0);
+})();
