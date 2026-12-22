@@ -3,6 +3,7 @@
 const https = require('https');
 const zlib = require('zlib');
 const { URL } = require('url');      // (no global in Node 8)
+const { lookup } = require('./net');
 
 const PICTURE = 'https://raw.githubusercontent.com/cmarian5/car/main/web/picture.png';
 const MAX_SIDE = 1024, MAX_BYTES = 4 * 1048576;     // the renderer takes at most 1024 px a side
@@ -13,7 +14,7 @@ function download(url, get) {
         const u = new URL(url);
         let timer = null;
         const end = (e, v) => { clearTimeout(timer); if (e) reject(e); else resolve(v); };
-        const req = (get || https.get)({ hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search }, (res) => {
+        const req = (get || https.get)({ hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search, lookup }, (res) => {
             if (res.statusCode !== 200) { res.resume(); end(new Error('answer ' + res.statusCode)); return; }
             const parts = [];
             let size = 0;

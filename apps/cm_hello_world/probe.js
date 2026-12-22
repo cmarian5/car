@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const https = require('https');
 const { URL } = require('url');      // (no global in Node 8)
+const { lookup } = require('./net');
 
 const CATALOG = '/etc/oap/someip/someip-interfaces.json';
 const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return null; } };
@@ -67,7 +68,7 @@ function storage(dir) {
 function internet(get) {
     return new Promise((resolve, reject) => {
         const t0 = Date.now();
-        const req = (get || https.get)('https://raw.githubusercontent.com/cmarian5/car/main/mgu-repo.json', (res) => {
+        const req = (get || https.get)({ hostname: 'raw.githubusercontent.com', path: '/cmarian5/car/main/mgu-repo.json', lookup }, (res) => {
             res.resume();
             if (res.statusCode === 200) resolve(Date.now() - t0); else reject(new Error('answer ' + res.statusCode));
         });
@@ -84,7 +85,7 @@ function api(url, body, request) {
         const headers = data ? { Accept: 'application/json', 'Content-Type': 'application/json', 'Content-Length': data.length } : { Accept: 'application/json' };
         let timer = null;
         const end = (e, v) => { clearTimeout(timer); if (e) reject(e); else resolve(v); };
-        const req = (request || https.request)({ hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search, method: data ? 'POST' : 'GET', headers }, (res) => {
+        const req = (request || https.request)({ hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search, method: data ? 'POST' : 'GET', headers, lookup }, (res) => {
             const parts = [];
             let size = 0;
             res.on('data', (c) => { size += c.length; if (size > 65536) { req.abort(); end(new Error('answer too large')); } else parts.push(c); });

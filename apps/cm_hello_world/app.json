@@ -1,8 +1,8 @@
 {
   "id": "cm_hello_world",
   "title": "Hello World",
-  "description": "Test app: live car data recorded once a second, and tests for buttons, touch, sound, microphone, storage, internet, web APIs, pictures and live cameras from the web, and the instrument cluster",
-  "version": "0.5.0",
+  "description": "Test app: live car data recorded once a second, and tests for buttons, touch, sound, microphone, storage, internet, web APIs, pictures, live cameras and web pages, and the instrument cluster",
+  "version": "0.6.0",
   "vendor": "custom",
   "loggingId": "OAH1",
   "iconGlyph": "HI",

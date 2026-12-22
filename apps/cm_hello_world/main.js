@@ -1,6 +1,7 @@
 'use strict';
 // Hello World: a greeting with live car data, and a page of tests per capability of the head unit.
 // Sends nothing to the car's control units. A test runs only when its button is pressed.
+const fs = require('fs');
 const path = require('path');
 const mgu = require('./kit/mgu');
 const G = require('./kit/gauges');
@@ -12,13 +13,16 @@ const probe = require('./probe');
 const Recorder = require('./recorder');
 const picture = require('./picture');
 const { Live } = require('./live');
+const { Web, W: WEB_W, H: WEB_H } = require('./web');
 const cluster = require('./cluster');
 const { setImage, dropImage } = require('./kit/record');
 
-const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Microphone', 'System', 'Picture', 'Cluster', 'Report'];
-const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', gps: 'GPS services', storage: 'Storage', internet: 'Internet', get: 'API GET', post: 'API POST', picture: 'Picture', live: 'Live camera', cluster: 'Cluster' };
+const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Microphone', 'System', 'Picture', 'Web', 'Cluster', 'Report'];
+const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', gps: 'GPS services', storage: 'Storage', internet: 'Internet', get: 'API GET', post: 'API POST', picture: 'Picture', live: 'Live camera', web: 'Web page', cluster: 'Cluster' };
 const PAD = { x: 1090, y: 120, w: 466, h: 340 };
-const PICTURE = 6, CLUSTER = 7, QR_VERSION = 20, SHOWN = 15;     // report lines on the page; the code holds the rest too
+const WEB_BOX = { x: 60, y: 130, w: 1480, h: 1480 * WEB_H / WEB_W };
+const WEB = 'https://raw.githubusercontent.com/cmarian5/car/main/web/';
+const PICTURE = 6, WEB_PAGE = 7, CLUSTER = 8, QR_VERSION = 20, SHOWN = 16;     // report lines on the page; the code holds the rest too
 
 mgu.run({
     async start(ctx) {
@@ -96,6 +100,24 @@ mgu.run({
             if (parked.moving()) { set('live', false, 'only while the car stands still'); return; }
             frame = null; delete results.live; live.start();
         };
+        // the web page: Chromium runs only on this page, on screen and while the car stands still
+        const web = new Web({ log, dir: ctx.dataDir }), WEB_IDS = [900004, 900005];
+        let shot = null, webTouch = false;
+        const openWeb = (address) => async () => {
+            if (web.on) { web.stop('off'); return; }
+            if (parked.moving()) { set('web', false, 'only while the car stands still'); return; }
+            shot = null; delete results.web;
+            const t0 = Date.now(), url = await address();
+            if (page !== WEB_PAGE) return;
+            web.start(url).then(() => set('web', true, 'first picture after ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s'), (e) => { if (e.message !== 'off') set('web', false, e.message); });
+        };
+        /** web/page.html from this repository; the copy from the last time without internet. */
+        const myPage = run('web', openWeb(async () => {
+            const f = path.join(ctx.dataDir, 'page.html');
+            try { fs.writeFileSync(f, await picture.download(WEB + 'page.html')); } catch (e) { if (!fs.existsSync(f)) throw e; log.warn('web page: ' + e.message + ', using the saved copy'); }
+            return require('url').format({ protocol: 'file', slashes: true, pathname: f.replace(/\\/g, '/').replace(/^([^/])/, '/$1') });
+        }));
+        const webAddress = run('web', openWeb(async () => (await picture.download(WEB + 'page.txt')).toString('utf8').trim().split(/\s/)[0]));
         const toggleCluster = run('cluster', async () => {
             if (board.on) { board.stop(); return; }
             if (parked.moving()) { set('cluster', false, 'only while the car stands still'); return; }
@@ -109,6 +131,7 @@ mgu.run({
         setInterval(() => {
             const why = (i) => (page !== i || ui.isVisible('MAIN') === false ? 'off' : parked.moving() ? 'stopped: the car moves' : null);
             if (live.on && why(PICTURE)) live.stop(why(PICTURE));
+            if (web.on && why(WEB_PAGE)) web.stop(why(WEB_PAGE));
             if (board.on && why(CLUSTER)) board.stop(why(CLUSTER));
             if (board.on && board.shown && !results.cluster) set('cluster', null, 'sent and shown, says the cluster');
         }, 250);
@@ -121,6 +144,9 @@ mgu.run({
         }, log).then((s) => { if (s.error) log.warn('controller: ' + s.error); });
         ctx.wheel.onInput((s) => inputs.wheel(s));
         ctx.onTouch((phase, x, y) => {
+            const b = WEB_BOX, k = WEB_W / b.w;
+            if (phase === 1) webTouch = page === WEB_PAGE && web.on && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+            if (webTouch) { web.touch(phase, (x - b.x) * k, (y - b.y) * k); return true; }
             if (phase === 1 && (page !== 2 || x < PAD.x || x > PAD.x + PAD.w || y < PAD.y || y > PAD.y + PAD.h)) return false;
             if (phase === 1) inputs.touch();
             finger = phase === 3 ? null : { x: Math.max(PAD.x, Math.min(PAD.x + PAD.w, x)), y: Math.max(PAD.y, Math.min(PAD.y + PAD.h, y)) };
@@ -130,7 +156,7 @@ mgu.run({
         const open = (i) => { page = (i + TABS.length) % TABS.length; finger = null; };
         ctx.onTab(open);
         // the HMI's own buttons, for a unit without the GPU renderer: they run the page's first test
-        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, toggleCluster, () => {}];
+        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, myPage, toggleCluster, () => {}];
         ui.onClick('BTN_RUN', () => MAIN_ACTION[page]());
         ui.onClick('BTN_PAGE', () => open(page + 1));
         ctx.hideButton('BTN_RUN');
@@ -266,6 +292,27 @@ mgu.run({
                 cv.image(pic.id, box.x + (box.w - w) / 2, box.y + (box.h - h) / 2, w, h, 12);
             },
             (cv, t) => {
+                const b = WEB_BOX, s = web.on ? web.stats() : null, p = web.picture();
+                if (p) {
+                    const id = shot === WEB_IDS[0] ? WEB_IDS[1] : WEB_IDS[0];
+                    setImage(id, p.w, p.h, p.data); shot = id;
+                }
+                if (s) {
+                    btn(cv, t, 60, 50, 230, 'Close page', myPage, 'web');
+                    cv.circle(330, 81, 9, s.state === 'live' ? '#3ecf6b' : t.warn);
+                    cv.text(s.state === 'live' ? 'Live' : s.state === 'starting' ? 'Starting the browser...' : 'Loading...', 352, 90, 26, t.text, { font: 'bold' });
+                    if (s.state === 'live') {
+                        [['Pictures', s.shown.toFixed(1) + ' /s'], ['Decoding', Math.round(s.decodeMs) + ' ms'], ['Picture', Math.round(s.kb) + ' KB'], ['Browser', s.memory === null ? '--' : s.memory + ' MB'], ['Memory free', s.free === null ? '--' : s.free + ' MB']]
+                            .forEach((r, i) => { cv.text(r[0], 500 + i * 210, 72, 21, t.dim); cv.text(r[1], 500 + i * 210, 104, 26, t.text, { font: 'bold' }); });
+                    }
+                } else {
+                    btn(cv, t, 60, 50, 230, 'My page', myPage, 'web', true);
+                    btn(cv, t, 310, 50, 230, 'Web address', webAddress, 'webaddress');
+                    resultLine(cv, t, 'web', 570, 89);
+                }
+                if (s && shot) cv.image(shot, b.x, b.y, b.w, b.h, 12); else cv.roundRect(b.x, b.y, b.w, b.h, 12, t.track);
+            },
+            (cv, t) => {
                 btn(cv, t, 60, 50, 340, board.on ? 'Remove from cluster' : 'Show on cluster', toggleCluster, 'cluster', !board.on);
                 const said = !board.on && results.cluster && !results.cluster.ok ? results.cluster.text : board.state;
                 cv.circle(440, 81, 9, board.shown ? '#3ecf6b' : board.on ? t.warn : t.dim);
@@ -309,7 +356,7 @@ mgu.run({
                     }
                 }
                 cv.text('Scan with your phone to copy the results', 540, 110, 28, t.text, { font: 'bold' });
-                lines.slice(1, SHOWN).forEach((l, i) => cv.text(l.length > 78 ? l.slice(0, 75) + '...' : l, 540, 148 + i * 29, 21, t.dim));
+                lines.slice(1, SHOWN).forEach((l, i) => cv.text(l.length > 78 ? l.slice(0, 75) + '...' : l, 540, 144 + i * 27, 21, t.dim));
             },
         ];
         ctx.loop('MAIN', 10, () => {

@@ -237,6 +237,45 @@ const tests = {
         c.stop(); await wait(100); assert(gone); assert.strictEqual(c.state, 'off');
         await new Promise((ok) => srv.close(ok));
     },
+    'addresses: the uplink names the servers; the car network stays closed to a web page': async () => {
+        const N = require(path.join(A, 'net')), w = require(path.join(A, 'web')), f = path.join(tmp, 'lease.json');
+        fs.writeFileSync(f, JSON.stringify({ dns: ['192.168.8.1', 'x', '1.1.1.1'] }));
+        assert.deepStrictEqual([N.servers(f), N.servers(path.join(tmp, 'none'))], [['192.168.8.1', '1.1.1.1'], []]);
+        assert.deepStrictEqual(await new Promise((ok) => N.lookup('10.1.2.3', { all: true }, (e, v) => ok(v))), [{ address: '10.1.2.3', family: 4 }]);
+        assert.deepStrictEqual(['127.0.0.1', '10.0.0.1', '172.20.1.1', '192.168.1.1', '160.48.199.99', '169.254.1.1', '::1', '8.8.8.8', '172.32.0.1'].map(w.isPrivate), [true, true, true, true, true, true, true, false, false]);
+        const tcp = path.join(tmp, 'tcp'), was = process.getuid;
+        fs.writeFileSync(tcp, '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n   0: 0100007F:1F90 0100007F:0050 01 00000000:00000000 00:00000000 00000000 12345 0 1\n');
+        process.getuid = () => 12345; assert.deepStrictEqual([w.ownConnection(8080, tcp), w.ownConnection(8081, tcp)], [true, false]);
+        process.getuid = () => 1; assert.strictEqual(w.ownConnection(8080, tcp), false); process.getuid = was;
+
+        const srv = http.createServer((q, r) => r.end('hi ' + q.url)); await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+        const port = srv.address().port, proxy = await w.startProxy('home.test', (h, o, cb) => cb(null, '127.0.0.1', 4));
+        const get = (u) => new Promise((ok, no) => http.get({ host: '127.0.0.1', port: proxy.port, path: u }, (r) => { let b = ''; r.on('data', (d) => { b += d; }); r.on('end', () => ok(r.statusCode + ' ' + b)); }).on('error', no));
+        const tunnel = (h) => new Promise((ok, no) => http.request({ host: '127.0.0.1', port: proxy.port, method: 'CONNECT', path: h + ':' + port }).on('connect', (r, s) => { s.destroy(); ok(r.statusCode); }).on('error', no).end());
+        assert.deepStrictEqual([await get('http://home.test:' + port + '/a'), await get('http://car.test:' + port + '/a'), await tunnel('home.test'), await tunnel('car.test')], ['200 hi /a', '502 ', 200, 502]);
+        proxy.close(); await new Promise((ok) => srv.close(ok));
+    },
+    'web page: drawn, changing, touched, closed (needs Chrome on this PC)': async () => {
+        const w = require(path.join(A, 'web'));
+        if (!w.findEngine()) { console.log('     skipped: no Chrome or Chromium here'); return; }
+        await fails(new w.Web({ dir: tmp, engine: () => null }).start('http://a.test/'), /install Beem-Net/);
+        await fails(new w.Web({ dir: tmp }).start('ftp://a.test/'), /start with http/);
+        const html = '<body style="margin:0;background:#f00"><script>let n=0,on=0;ontouchstart=()=>{on=1};setInterval(()=>{n++;document.title=n;document.body.style.background=on?"#00f":n%2?"#f00":"#e00"},100)</script>';
+        const srv = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html'); r.end(html); }); await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+        const web = new w.Web({ dir: tmp }), seen = [], wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+        const loop = setInterval(() => { const p = web.picture(); if (p) seen.push([p.w, p.h, p.data[4 * 5000], p.data[4 * 5000 + 2]]); }, 20);
+        try {
+            await web.start('http://127.0.0.1:' + srv.address().port + '/'); await wait(1500);
+            const n = seen.length, last = seen[n - 1];
+            assert(n >= 4, 'only ' + n + ' pictures'); assert.deepStrictEqual(last.slice(0, 2), [w.W, w.H]); assert(last[2] > 200 && last[3] < 40, String(last));
+            web.touch(1, 500, 100); web.touch(3); await wait(700);
+            const now = seen[seen.length - 1]; assert(now[2] < 40 && now[3] > 200, 'not touched: ' + now);
+            assert.strictEqual(web.stats().state, 'live');
+        } finally { clearInterval(loop); web.stop('off'); }
+        await web.closed; assert.strictEqual(web.child, null);
+        for (let i = 0; i < 20 && fs.existsSync(path.join(tmp, 'chromium')); i++) await wait(100);
+        await new Promise((ok) => srv.close(ok));
+    },
     'wheel and buttons': () => {
         const i = new Inputs();
         i.wheel({ menu: false, steps: 0, press: false }); i.wheel({ menu: true, steps: -1, press: false });

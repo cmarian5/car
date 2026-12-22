@@ -12,6 +12,7 @@ const https = require('https');
 const { URL } = require('url');
 const Jpeg = require('./jpeg');
 const { download } = require('./picture');
+const { lookup } = require('./net');
 
 const ADDRESS = 'https://raw.githubusercontent.com/cmarian5/car/main/web/camera.txt';
 const MAX_FRAME = 2 * 1048576, SILENT_MS = 15000, RETRY_MS = 3000, WINDOW_MS = 5000;
@@ -78,7 +79,7 @@ class Live {
             const u = new URL(address), tls = u.protocol === 'https:';
             if (!tls && u.protocol !== 'http:') throw new Error('the address must start with http');
             heard();
-            const req = this.req = (tls ? https : http).get({ hostname: u.hostname, port: u.port || (tls ? 443 : 80), path: u.pathname + u.search }, (res) => {
+            const req = this.req = (tls ? https : http).get({ hostname: u.hostname, port: u.port || (tls ? 443 : 80), path: u.pathname + u.search, lookup }, (res) => {
                 if (this.req !== req) { res.resume(); return; }
                 const m = /boundary="?([^";]+)"?/i.exec(res.headers['content-type'] || '');
                 if (res.statusCode !== 200 || !m) { res.resume(); fail(new Error(res.statusCode !== 200 ? 'answer ' + res.statusCode : 'not an MJPEG stream')); return; }

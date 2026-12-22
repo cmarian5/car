@@ -5,7 +5,7 @@ Unofficial apps for BMW iDrive 7 head units (MGU), installed with the
 
 | App | What it does |
 |---|---|
-| Hello World (`cm_hello_world`) | Test app: live car data, and tests for the controller, touch, sound, microphone access, storage, internet, API GET / POST, a picture and a live camera from the web, and the instrument cluster, with the results as a QR code. Sends nothing to the car's control units; plays a test tone and goes online only when you press the button. |
+| Hello World (`cm_hello_world`) | Test app: live car data, and tests for the controller, touch, sound, microphone access, storage, internet, API GET / POST, a picture, a live camera and a web page, and the instrument cluster, with the results as a QR code. Sends nothing to the car's control units; plays a test tone and goes online only when you press the button. |
 | Fuel (`cm_fuel`) | Litres in the tank, on its page and as a home screen widget. Each refill of 3 L or more is noted by itself; enter the pump's litres to compare it with what the car measured, per petrol station. Starts with the car. Only reads values the car publishes. |
 
 ## Install
@@ -38,6 +38,22 @@ public webcam of the town of Schwäbisch Hall. Put another MJPEG address there (
 side); no app update needed. This repository is public: no address with a password in it. The camera stops when you
 leave the page or drive off.
 
+## Web page
+
+The Web page shows real web pages (HTML, CSS, JavaScript), live and with touch. It needs the *Beem-Net engine* on the
+head unit: install [Beem-Net](https://github.com/waliworld/Beem-Net) from the Store (about 192 MB).
+
+- **My page** opens [web/page.html](web/page.html) from this repository. Edit that file (CSS and JavaScript inside it) and
+  open it again; no app update needed. The last copy is kept for when there is no internet.
+- **Web address** opens the address in [web/page.txt](web/page.txt), now
+  [Listen to Wikipedia](https://listen.hatnote.com/). This repository is public: no address with a password or key in it.
+
+How it works: the app starts Chromium without a window, Chromium draws the page at 1024 x 260 pixels and sends a JPEG
+whenever something on it changes, and the app shows the newest one and sends touches back. There is no sound and no
+keyboard. Chromium runs only while the page is open and the car stands still. It needs about 250 to 350 MB of memory
+(measured on a PC); the app closes it when the head unit has less than 200 MB left. A web page cannot reach the car's own
+network through it.
+
 ## Cluster
 
 **Show on cluster** draws a dial and the picture in the map area of the instrument cluster, only while the car stands
@@ -55,7 +71,7 @@ The station names are in `apps/cm_fuel/stations.js`.
 
 `kit/` comes from [idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps) by cauliflowermossgrape
 (MIT, see `kit/LICENSE`). The test tone follows the player calls of
-[Beem-Net](https://github.com/waliworld/Beem-Net) (MIT, Leon Pllana). `cluster_render_client.js` is from
+[Beem-Net](https://github.com/waliworld/Beem-Net) (MIT, Leon Pllana), and so does the way the Web page runs Chromium. `cluster_render_client.js` is from
 [idrive-apps](https://github.com/robertnisipeanu/idrive-apps) by Robert Nisipeanu (MPL-2.0, see `LICENSES/MPL-2.0.txt`). Fonts keep their own licenses.
 
 ## Tests
