@@ -220,7 +220,7 @@ const tests = {
     'cluster: the messages the renderer gets': async () => {
         const Module = require('module'), was = Module._resolveFilename;      // ./kit is put beside the app by the build
         Module._resolveFilename = function (r) { arguments[0] = r.indexOf('./kit/') === 0 ? path.join(__dirname, '..', 'kit', 'runtime', r.slice(6)) : r; return was.apply(this, arguments); };
-        const { Cluster, card } = require(path.join(A, 'cluster')), { ClusterRender } = require(path.join(A, 'cluster_render_client'));
+        const { Cluster, table, shrink, W, H, ROWS } = require(path.join(A, 'cluster')), { ClusterRender } = require(path.join(A, 'cluster_render_client'));
         Module._resolveFilename = was;
         const sock = process.platform === 'win32' ? '\\\\.\\pipe\\cm-test-' + process.pid : path.join(tmp, 'cr.sock'), got = [];
         let conn = null, gone = false;
@@ -235,15 +235,26 @@ const tests = {
         });
         await new Promise((ok) => srv.listen(sock, ok));
         const c = new Cluster({ info() {}, warn() {} }, () => new ClusterRender('t', sock)), wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
-        c.start(card(null)); await wait(150);
-        conn.say({ ev: 'target', target: 'map', state: 'shown' }); await wait(50);
-        assert(c.shown); c.update(4000); await wait(120); c.update(4005); c.update(8000); await wait(50);
-        const layers = got.filter((m) => m.op === 'layer');
-        assert.deepStrictEqual(layers.map((m) => [m.target, m.kind, m.x, m.y, m.w, m.h, m.z, m.contend, m.guide_hold]),
-            [['map', 'image', 164, 90, 760, 300, 0, 1, 0], ['map', 'image', 204, 130, 240, 240, 1, 1, 0], ['map', 'image', 264, 290, 120, 48, 2, 1, 0]]);
-        layers.forEach((m) => { assert(m.x >= 0 && m.x + m.w <= 1088 && m.y + m.h <= 480); assert.strictEqual(got.find((x) => x.op === 'pixels' && x.ref === m.ref).bytes, m.iw * m.ih * 4); });
-        assert.deepStrictEqual(got.filter((m) => m.op === 'set').map((m) => m.rotate), [0, 135]);
-        c.stop(); await wait(100); assert(gone); assert.strictEqual(c.state, 'off');
+        const row = (price, moved) => ({ name: 'A', price, change: -1.5, moved }), rows = Array.from({ length: ROWS }, () => row('$ 1.00', 0)), status = { ok: true, beat: true, text: 'x' };
+        const pixels = () => got.filter((m) => m.op === 'pixels'), layers = () => got.filter((m) => m.op === 'layer');
+        c.start('table'); await wait(150); assert.strictEqual(c.kind, 'table');
+        conn.say({ ev: 'target', target: 'map', state: 'shown' }); await wait(50); assert(c.shown);
+        assert.deepStrictEqual(layers().map((m) => [m.target, m.kind, m.x, m.y, m.w, m.h, m.z, m.contend, m.guide_hold]), [[164, 90, 760, 300, 0], [354, 92, 360, 44, 1]]
+            .concat(rows.map((r, i) => [164, 138 + 41 * i, 760, 41, 1])).map((v) => ['map', 'image'].concat(v, [1, 0])));
+        layers().forEach((m) => { assert(m.x >= 0 && m.x + m.w <= 1088 && m.y + m.h <= 480); assert.strictEqual(pixels().find((x) => x.ref === m.ref).bytes, m.iw * m.ih * 4); });
+        assert(138 + 41 * ROWS <= 90 + H);
+        c.update({ status, rows }); await wait(80); let n = pixels().length;
+        c.update({ status, rows }); await wait(80); assert.strictEqual(pixels().length, n);                             // nothing new, nothing sent
+        rows[2] = row('$ 1.01', 1); c.update({ status, rows }); await wait(80);
+        assert.deepStrictEqual(pixels().slice(n).map((m) => m.ref), [layers()[4].ref]);                                 // only the line that changed
+        c.stop(); await wait(100); assert(gone); assert.deepStrictEqual([c.state, c.kind], ['off', null]);
+
+        const J = require(path.join(A, 'jpeg')), p = new J().decode(require(path.join(A, 'horse')), 1088);
+        assert.deepStrictEqual([p.w, p.h, shrink({ w: p.w, h: p.h, data: p.data }, 760, 335).length], [1088, 480, 760 * 335 * 4]);
+        got.length = 0; c.start('picture', { w: p.w, h: p.h, data: Buffer.from(p.data) }); await wait(250); c.update(null);
+        assert.deepStrictEqual(layers().map((m) => [m.x, m.y, m.w, m.h, m.iw, m.ih]), [[0, 0, 1088, 480, 1088, 480]]);
+        assert.deepStrictEqual(pixels().map((m) => m.bytes), [1088 * 480 * 4]);
+        c.stop(); await wait(50);
         await new Promise((ok) => srv.close(ok));
     },
     'addresses: the uplink names the servers; the car network stays closed to a web page': async () => {
@@ -303,14 +314,15 @@ const tests = {
         const m = new Market({ ask: async (url) => {
             asked.push(url); if (bad) return bad;
             const pairs = /pair=([^&]+)/.exec(url)[1].split(','), result = {}, t = Math.floor(Date.now() / 1000);
-            pairs.forEach((p) => { result[p] = /OHLC/.test(url) ? [[t - 7200, '1', '1', '1', '90', '1', '1', 1], [t - 3600, '1', '1', '1', '95', '1', '1', 1]] : { c: [String(price), '1'], o: '80' }; });
+            pairs.forEach((p) => { result[p] = /OHLC/.test(url) ? [[t - 7200, '1', '1', '1', '90', '1', '1', 1], [t - 3600, '1', '1', '1', '95', '1', '1', 1]] : { a: [String(price + 0.5)], b: [String(price - 0.5)], c: ['7', '1'], o: '80' }; });
             return { status: 200, json: { error: [], result } };
         } });
         m.start(); await wait(1000);
         assert(asked.every((u) => (/AAPLx/.test(u)) === /asset_class=tokenized_asset/.test(u)));
         assert.deepStrictEqual(LIST.map((x, i) => m.price(i) && Math.round(m.price(i).change)), LIST.map(() => 25));
         assert.deepStrictEqual(m.points().map((p) => [Math.round(p[0]), p[1]]), [[-2, 90], [-1, 95], [0, 100]]);
-        price = 99; await m._prices(); await m._prices(); assert.strictEqual(m.price(0).moved, -1);
+        assert(asked.filter((u) => /Ticker/.test(u)).length >= 2 && asked.filter((u) => /Ticker/.test(u)).length <= 4);      // both groups, once a second
+        price = 99; await m._prices(); assert.strictEqual(m.price(0).moved, -1);
         bad = { status: 200, json: { error: ['EGeneral:Too many requests'] } }; m.select(4); await wait(700);
         assert.strictEqual(m.error, 'EGeneral:Too many requests'); assert.strictEqual(m.points(), null); assert.strictEqual(m.price(0).last, 99);
         m.stop(); const n = asked.length; await wait(700); assert.strictEqual(asked.length, n);

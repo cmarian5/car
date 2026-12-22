@@ -60,15 +60,21 @@ compressed, for more pictures a second. The page's layout is 1024 x 260 pixels i
 ## Markets
 
 Live prices of stocks, crypto, gold and the euro, drawn by the app itself as text and lines, not as a picture. They come
-from [Kraken's public market data](https://docs.kraken.com/api/), without an account or key, every 2 seconds and only
-while the page is open. The stocks are Kraken's tokens that follow the share; their price can differ from the stock
+from [Kraken's public market data](https://docs.kraken.com/api/), without an account or key, every second and only
+while the page is open. The price is the middle of the buy and sell price. The stocks are Kraken's tokens that follow the share; their price can differ from the stock
 exchange's. The day's change counts from 0:00 UTC. The list is at the top of `apps/cm_hello_world/market.js`.
 
 ## Cluster
 
-**Show on cluster** draws a dial and the picture in the map area of the instrument cluster, only while the car stands
-still and the page is open. It needs the *Cluster renderer* from the Store (it comes with *Maps on cluster*) and, in the
-car, **Instrument cluster > Central display area > Map view**.
+The Cluster page shows one of two things in the map area of the instrument cluster, only while the car stands still and
+the page is open:
+
+- **Live table**: prices of four stocks, Bitcoin and Ethereum, asked for every second (see Markets). A line flashes green
+  or red when its price changes. Which lines: `CLUSTER_ROWS` in `apps/cm_hello_world/main.js`.
+- **Black horse**: a photo over the whole area. It is part of the app (`horse.js`) and needs no internet.
+
+It needs the *Cluster renderer* from the Store (it comes with *Maps on cluster*) and, in the car, **Instrument cluster >
+Central display area > Map view**.
 
 ## How exact is Fuel?
 
@@ -83,6 +89,7 @@ The station names are in `apps/cm_fuel/stations.js`.
 (MIT, see `kit/LICENSE`). The test tone follows the player calls of
 [Beem-Net](https://github.com/waliworld/Beem-Net) (MIT, Leon Pllana), and so does the way the Web page runs Chromium. `cluster_render_client.js` is from
 [idrive-apps](https://github.com/robertnisipeanu/idrive-apps) by Robert Nisipeanu (MPL-2.0, see `LICENSES/MPL-2.0.txt`). Fonts keep their own licenses.
+The horse is [a photo from rawpixel](https://www.rawpixel.com/image/5903906/photo-image-public-domain-nature-forest) (CC0), cropped and darkened.
 
 ## Tests
 

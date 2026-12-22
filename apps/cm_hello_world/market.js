@@ -3,9 +3,9 @@
  * market.js - live prices from the internet: Kraken's public market data, no account and no key. The stocks are
  * Kraken's tokens that follow the share (they trade outside the exchange's hours too, so they can differ from it).
  *
- *   market.start(); market.stop();       asks only while started: prices every 2 s, the chart's history every minute
+ *   market.start(); market.stop();       asks only while started: prices every second, the chart's history every minute
  *   market.select(i); market.setRange(k)
- *   market.price(i)   { last, change (% since 0:00 UTC), at, moved (1, -1), movedAt } or null
+ *   market.price(i)   { last (the middle of the buy and sell price), change (% since 0:00 UTC), at, moved (1, -1), movedAt } or null
  *   market.points()   [[hours from now (negative), price], ...] of the selected one
  */
 const https = require('https');
@@ -20,7 +20,7 @@ const RANGES = {
     '1D': { hours: 24, every: 15, step: 6, label: (h) => h + ' h' }, '1W': { hours: 168, every: 60, step: 24, label: (h) => h / 24 + ' d' },
     '1M': { hours: 720, every: 240, step: 120, label: (h) => h / 24 + ' d' }, '1Y': { hours: 8760, every: 1440, step: 1460, label: (h) => Math.round(h / 730) + ' mo' },
 };
-const URL = 'https://api.kraken.com/0/public/', ASK_MS = 2000, HISTORY_MS = 60000;
+const URL = 'https://api.kraken.com/0/public/', ASK_MS = 1000, HISTORY_MS = 60000, AGAIN_MS = 5000;
 const kind = (token) => (token ? '&asset_class=tokenized_asset' : '');
 
 /** 12345.6 -> "12,345.60" */
@@ -34,7 +34,7 @@ class Market {
         const o = opts || {};
         this.ask = o.ask || ((url) => api(url, null, null, this.agent));
         this.log = o.log || { warn() {} };
-        this.on = false; this.selected = 0; this.range = '1D'; this.prices = {}; this.history = {}; this.error = null; this.at = 0; this.turn = 0; this.run = 0;
+        this.on = false; this.selected = 0; this.range = '1D'; this.prices = {}; this.history = {}; this.error = null; this.at = 0; this.run = 0;
     }
     start() {
         if (this.on) return;
@@ -45,27 +45,25 @@ class Market {
         if (!this.on) return;
         this.on = false; this.run++; clearTimeout(this.timer); this.agent.destroy(); this.agent = null;
     }
-    select(i) { this.selected = i; this._soon(); }
-    setRange(k) { this.range = k; this._soon(); }
+    select(i) { this.selected = i; this.wait = 0; this._soon(); }
+    setRange(k) { this.range = k; this.wait = 0; this._soon(); }
     _soon() { if (this.on && this.timer) { clearTimeout(this.timer); this.timer = null; this._loop(this.run); } }
     _key() { return LIST[this.selected].pair + ' ' + this.range; }
 
-    /** One question at a time: the history if the chart needs it, else the stocks and the others in turn. */
+    /** Every second the prices, then the history if the chart needs it (after an error not for 5 s). */
     async _loop(run) {
+        const t0 = Date.now();
         this.timer = null;
-        const h = this.history[this._key()], hist = (!h || Date.now() - h.at > HISTORY_MS) && !this.lastHist;
-        this.lastHist = hist;                                      // (never twice in a row: prices go on when it fails)
-        try {
-            if (hist) await this._history(); else await this._prices();
-            if (this.run !== run) return;
-            this.error = null;
-        } catch (e) {
-            if (this.run !== run) return;
-            if (this.error !== e.message) this.log.warn('market: ' + e.message);
-            this.error = e.message;
+        let error = null;
+        try { await this._prices(); } catch (e) { error = e.message; }
+        const h = this.history[this._key()];
+        if (this.run === run && !error && (!h || t0 - h.at > HISTORY_MS) && !(t0 < this.wait)) {
+            try { await this._history(); } catch (e) { error = e.message; this.wait = Date.now() + AGAIN_MS; }
         }
-        const k = this.history[this._key()];
-        this.timer = setTimeout(() => this._loop(run), this.error ? ASK_MS : !k || this.turn < 2 ? 400 : ASK_MS);
+        if (this.run !== run) return;
+        if (error && this.error !== error) this.log.warn('market: ' + error);
+        this.error = error;
+        this.timer = setTimeout(() => this._loop(run), Math.max(error ? 2 * ASK_MS : 0, ASK_MS - (Date.now() - t0)));
     }
     async _get(path) {
         const r = await this.ask(URL + path);
@@ -73,16 +71,17 @@ class Market {
         if (r.json.error && r.json.error.length) throw new Error(String(r.json.error[0]));
         return r.json.result || {};
     }
+    /** The stocks and the others: two questions, over one connection. */
     async _prices() {
-        const token = this.turn++ % 2 === 0, group = LIST.filter((x) => x.token === token);
-        const r = await this._get('Ticker?pair=' + group.map((x) => x.pair).join(',') + kind(token)), now = Date.now();
-        group.forEach((x) => {
-            const t = r[x.pair], last = t && Number(t.c[0]), open = t && Number(t.o), old = this.prices[x.pair];
-            if (!(last > 0)) return;
-            const moved = old && old.last !== last;
+        const groups = [true, false].map((token) => LIST.filter((x) => x.token === token));
+        const got = await Promise.all(groups.map((g) => this._get('Ticker?pair=' + g.map((x) => x.pair).join(',') + kind(g[0].token)))), now = Date.now();
+        groups.forEach((g, n) => g.forEach((x) => {
+            const t = got[n][x.pair], mid = t && (Number(t.a[0]) + Number(t.b[0])) / 2, open = t && Number(t.o), old = this.prices[x.pair];
+            if (!(mid > 0)) return;
+            const last = Number(mid.toFixed(x.digits)), moved = old && old.last !== last;
             this.prices[x.pair] = { last, change: open > 0 ? (last / open - 1) * 100 : 0, at: now, moved: moved ? (last > old.last ? 1 : -1) : old ? old.moved : 0, movedAt: moved ? now : old ? old.movedAt : 0 };
-        });
-        this.at = now;
+        }));
+        this.at = now; this.answers = (this.answers || 0) + 1;
     }
     async _history() {
         const x = LIST[this.selected], g = RANGES[this.range], key = this._key();

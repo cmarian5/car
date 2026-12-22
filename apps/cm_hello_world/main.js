@@ -16,10 +16,12 @@ const { Live } = require('./live');
 const { Web, tiles, W: WEB_W, H: WEB_H } = require('./web');
 const { Market, LIST: MARKET, RANGES, money } = require('./market');
 const cluster = require('./cluster');
+const Jpeg = require('./jpeg');
 const { setImage, dropImage } = require('./kit/record');
 
 const TABS = ['Home', 'Data', 'Inputs', 'Sound', 'Mic', 'System', 'Picture', 'Web', 'Markets', 'Cluster', 'Report'];
 const TESTS = { tone: 'Test tone', sources: 'Sound sources', mic: 'Microphone', catalog: 'Audio services', gps: 'GPS services', storage: 'Storage', internet: 'Internet', get: 'API GET', post: 'API POST', picture: 'Picture', live: 'Live camera', web: 'Web page', market: 'Market prices', cluster: 'Cluster' };
+const CLUSTER_ROWS = [0, 1, 2, 3, 4, 5];     // lines of market.js's list in the cluster's table
 const PAD = { x: 1090, y: 120, w: 466, h: 340 };
 const WEB_BOX = { x: 60, y: 130, w: 1480, h: 1480 * WEB_H / WEB_W };
 const WEB = 'https://raw.githubusercontent.com/cmarian5/car/main/web/';
@@ -35,7 +37,7 @@ mgu.run({
         const recording = () => ctx.settings.get('record') !== false;
         // live values once a second while the app runs, its screen shown or not
         setInterval(() => { if (recording()) recorder.add(car.data(), Date.now()); else recorder.flush(); }, 1000);
-        let page = 0, hellos = 0, busy = null, finger = null, names = [], mics = [], services = [], gpsNames = [], code = { text: null, q: null }, pic = null, frame = null, face = null;
+        let page = 0, hellos = 0, busy = null, finger = null, names = [], mics = [], services = [], gpsNames = [], code = { text: null, q: null }, pic = null, frame = null, horse = null;
         const results = {};     // test -> { ok: true | false | null (unsure), text }
 
         const set = (id, ok, text) => {
@@ -113,7 +115,7 @@ mgu.run({
 
         // the live camera and the cluster example: only on their page, on screen, and while the car stands still
         const live = new Live({ log }), board = new cluster.Cluster(log);
-        const LIVE_IDS = [900001, 900002], FACE_ID = 900003;
+        const LIVE_IDS = [900001, 900002], HORSE_ID = 900003;
         const toggleLive = () => {
             if (live.on) { live.stop('off'); return; }
             if (parked.moving()) { set('live', false, 'only while the car stands still'); return; }
@@ -140,29 +142,38 @@ mgu.run({
         const webAddress = run('web', openWeb(async () => (await picture.download(WEB + 'page.txt')).toString('utf8').trim().split(/\s/)[0]));
         // live prices: asked for only while their page is on the screen
         const market = new Market({ log });
-        const toggleCluster = run('cluster', async () => {
-            if (board.on) { board.stop(); return; }
+        const cells = () => {
+            const now = Date.now(), age = market.at ? Math.floor((now - market.at) / 1000) : null;
+            return {
+                status: { ok: age !== null && age < 5, beat: age < 5 && market.answers % 2 === 1, text: age === null ? (market.error ? 'no connection' : 'connecting...') : age < 5 ? 'every second' : 'no connection, ' + (age < 120 ? age + ' s' : Math.round(age / 60) + ' min') + ' old' },
+                rows: CLUSTER_ROWS.map((i) => {
+                    const m = MARKET[i], p = market.price(i);
+                    return { name: m.name, price: p ? m.sign + ' ' + money(p.last, m.digits) : '--', change: p ? Math.round(p.change * 100) / 100 : null, moved: p && now - p.movedAt < 700 ? p.moved : 0 };
+                }),
+            };
+        };
+        const showCluster = (kind) => run('cluster', async () => {
+            board.stop(); delete results.cluster;
+            if (!kind) return;
             if (parked.moving()) { set('cluster', false, 'only while the car stands still'); return; }
-            let p = pic;
-            if (!p) { try { p = await picture.load(); } catch (e) { log.warn('cluster picture: ' + e.message); } }
-            if (page !== CLUSTER) return;
-            const cv = cluster.card(p);
-            face = { w: cv.w, h: cv.h }; setImage(FACE_ID, cv.w, cv.h, cv.d);
-            delete results.cluster; board.start(cv);
+            if (kind === 'picture' && !horse) {
+                const p = new Jpeg().decode(require('./horse'), 1088), h = Math.round(cluster.W * p.h / p.w);
+                horse = { w: p.w, h: p.h, data: Buffer.from(p.data) };
+                setImage(HORSE_ID, cluster.W, h, cluster.shrink(horse, cluster.W, h));
+            }
+            board.start(kind, horse);
         });
         setInterval(() => {
             const why = (i) => (page !== i || ui.isVisible('MAIN') === false ? 'off' : parked.moving() ? 'stopped: the car moves' : null);
             web.setSharp(ctx.settings.get('webPicture') !== 'fast');
-            if (page === MARKETS && ui.isVisible('MAIN') !== false) market.start(); else market.stop();
+            if ((page === MARKETS || board.kind === 'table') && ui.isVisible('MAIN') !== false) market.start(); else market.stop();
             if (market.at && !results.market) set('market', true, 'received');
             if (live.on && why(PICTURE)) live.stop(why(PICTURE));
             if (web.on && why(WEB_PAGE)) web.stop(why(WEB_PAGE));
             if (board.on && why(CLUSTER)) board.stop(why(CLUSTER));
             if (board.on && board.shown && !results.cluster) set('cluster', null, 'sent and shown, says the cluster');
         }, 250);
-        /** The engine's rpm; with the engine off the needle sweeps, so there is something to see. */
-        const dialRpm = () => { const d = car.data(); return d.rpm > 0 ? d.rpm : 3500 - 3000 * Math.cos(Date.now() / 1500); };
-        setInterval(() => { if (board.on) board.update(dialRpm()); }, 100);
+        setInterval(() => { if (board.on) board.update(board.kind === 'table' ? cells() : null); }, 100);
 
         signals.watch('de.bmw.infotainment.controlelements.FrontCCU', '1', {
             statusRotaryEncoderState: (v) => inputs.knob(v), statusPushButtonsState: (v) => inputs.pushButtons(v),
@@ -181,7 +192,7 @@ mgu.run({
         const open = (i) => { page = (i + TABS.length) % TABS.length; finger = null; };
         ctx.onTab(open);
         // the HMI's own buttons, for a unit without the GPU renderer: they run the page's first test
-        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, myPage, () => market.select((market.selected + 1) % MARKET.length), toggleCluster, () => {}];
+        const MAIN_ACTION = [() => { hellos++; }, () => {}, () => inputs.reset(), tone, mic, storage, show, myPage, () => market.select((market.selected + 1) % MARKET.length), () => showCluster(board.kind === 'table' ? 'picture' : board.kind ? null : 'table')(), () => {}];
         ui.onClick('BTN_RUN', () => MAIN_ACTION[page]());
         ui.onClick('BTN_PAGE', () => open(page + 1));
         ctx.hideButton('BTN_RUN');
@@ -383,28 +394,27 @@ mgu.run({
                 cv.text((market.error ? 'No connection: ' + market.error : age === null ? 'Connecting...' : 'Live') + (age > 5 ? ', prices ' + (age < 120 ? age + ' s' : Math.round(age / 60) + ' min') + ' old' : '') + '. Source: Kraken' + (m.token ? ', token that follows the share' : ''), 762, 502, 20, t.dim);
             },
             (cv, t) => {
-                btn(cv, t, 60, 50, 340, board.on ? 'Remove from cluster' : 'Show on cluster', toggleCluster, 'cluster', !board.on);
+                G.segment(cv, t, 60, 52, 520, 56, [['Off', null], ['Live table', 'table'], ['Black horse', 'picture']].map((q) => ({ label: q[0], on: board.kind === q[1], run: showCluster(q[1]), key: 'cluster' + q[0] })));
                 const said = !board.on && results.cluster && !results.cluster.ok ? results.cluster.text : board.state;
-                cv.circle(440, 81, 9, board.shown ? '#3ecf6b' : board.on ? t.warn : t.dim);
-                cv.text(busy === 'cluster' ? 'Preparing...' : said === 'off' ? 'Off' : said.charAt(0).toUpperCase() + said.slice(1), 464, 90, 26, t.text);
+                if (board.on || said !== 'off') {
+                    cv.circle(620, 81, 9, board.shown ? '#3ecf6b' : t.warn);
+                    cv.text(said.charAt(0).toUpperCase() + said.slice(1), 642, 90, 24, t.text);
+                }
                 if (board.shown && results.cluster && results.cluster.ok === null) {
                     cv.text('Do you see it?', 1080, 90, 26, t.dim);
                     btn(cv, t, 1270, 50, 130, 'Yes', () => set('cluster', true, 'seen in the car'), 'cyes');
                     btn(cv, t, 1415, 50, 130, 'No', () => set('cluster', false, 'accepted, but not seen'), 'cno');
                 }
-                const x = (1600 - cluster.W) / 2, y = 150;
-                if (!face || !board.on) {
+                const x = (1600 - cluster.W) / 2, y = 140;
+                if (board.kind === 'table') cluster.table(cv, x, y, cells());
+                else if (board.kind === 'picture') cv.image(HORSE_ID, x, y, cluster.W, Math.round(cluster.W * horse.h / horse.w), 12);
+                else {
                     cv.roundRect(x, y, cluster.W, cluster.H, 24, t.track);
-                    cv.text('A dial and a picture in the middle of the cluster', 800, y + 140, 26, t.text, { align: 'center' });
-                    cv.text('In the car: Instrument cluster > Central display area > Map view', 800, y + 182, 24, t.dim, { align: 'center' });
+                    cv.text('To see it in the car, choose there:', 800, y + 140, 26, t.text, { align: 'center' });
+                    cv.text('Instrument cluster > Central display area > Map view', 800, y + 182, 24, t.dim, { align: 'center' });
                     return;
                 }
-                const rpm = dialRpm(), a = cluster.angle(rpm) * Math.PI / 180, cx = x + cluster.CX, cy = y + cluster.CY;
-                cv.image(FACE_ID, x, y, cluster.W, cluster.H);
-                cv.line(cx - Math.sin(a) * 14, cy + Math.cos(a) * 14, cx + Math.sin(a) * 88, cy - Math.cos(a) * 88, 6, '#ff5a5f');
-                cv.circle(cx, cy, 12, '#f4f7fb');
-                cv.text(String(Math.round(rpm / 50) * 50), cx, y + 238, 36, '#f4f7fb', { align: 'center', font: 'num' });
-                cv.text('Preview', 800, y + cluster.H + 34, 22, t.dim, { align: 'center' });
+                cv.text('Preview', x - 24, y + 30, 22, t.dim, { align: 'right' });
             },
             (cv, t) => {
                 const lines = report(), text = lines.filter((l) => !/^(System|Live data):/.test(l)).join('\n');

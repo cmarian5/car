@@ -1,14 +1,14 @@
 'use strict';
 /**
- * cluster.js - an example on the instrument cluster: a dial with a moving needle and a picture, in the map area under
- * BMW's gauges (1088 x 480). Drawn through cluster-render (MGU Store: "Cluster renderer"), which shares the cluster
- * between apps; without it the page says so. The card is sent once; after that only the needle's angle and the number.
+ * cluster.js - two examples on the instrument cluster, in the map area under BMW's gauges (1088 x 480): a table of live
+ * prices, and a picture over the whole area. Drawn through cluster-render (MGU Store: "Cluster renderer"), which shares
+ * the cluster between apps; without it the page says so. Of the table only the lines that changed are sent again.
  */
 const { ClusterRender } = require('./cluster_render_client');
 const { Canvas } = require('./kit/canvas');
 
-const W = 760, H = 300, NEEDLE = 240, CX = 160, CY = 160, NUM = { x: 100, y: 200, w: 120, h: 48 }, PIC = { x: 330, y: 78, w: 400, h: 190 };
-const MAX_RPM = 8000, angle = (rpm) => -135 + 270 * Math.max(0, Math.min(MAX_RPM, rpm)) / MAX_RPM;
+const W = 760, H = 300, HEAD = 48, ROW = 41, ROWS = 6;
+const UP = '#3ecf6b', DOWN = '#ff5a5f', TEXT = '#f4f7fb', DIM = '#a9b4c4';
 const bytes = (cv) => Buffer.from(cv.d.buffer, cv.d.byteOffset, cv.d.length);
 
 /** A picture scaled down into w x h (each pixel the mean of those under it). */
@@ -24,54 +24,58 @@ function shrink(p, w, h) {
     return out;
 }
 
-/** The part that stands still: panel, dial, title, picture. */
-function card(pic) {
-    const cv = new Canvas(W, H);
-    cv.roundRect(0, 0, W, H, 24, '#0b111ce6');
-    cv.strokeRoundRect(1, 1, W - 2, H - 2, 23, 2, '#81c4ff66');
-    cv.arc(CX, CY, 108, 120, -135, 135, '#1b2638');
-    cv.arc(CX, CY, 108, 120, angle(6500), 135, '#ef2b2d');
-    for (let k = 0; k <= 8; k++) {
-        const a = angle(k * 1000) * Math.PI / 180, s = Math.sin(a), c = -Math.cos(a);
-        cv.line(CX + s * 94, CY + c * 94, CX + s * 106, CY + c * 106, 3, '#f4f7fb');
-        cv.text(String(k), CX + s * 76, CY + c * 76 + 7, 20, '#c9d0da', { align: 'center' });
-    }
-    cv.text('Hello cluster', PIC.x, 50, 32, '#f4f7fb', { font: 'bold' });
-    if (pic) {
-        const k = Math.min(PIC.w / pic.w, PIC.h / pic.h), w = Math.round(pic.w * k), h = Math.round(pic.h * k);
-        cv.drawImage(shrink(pic, w, h), w, h, PIC.x, PIC.y + Math.round((PIC.h - h) / 2), w, h);
-    } else {
-        cv.roundRect(PIC.x, PIC.y, PIC.w, PIC.h, 12, '#1b2638');
-        cv.text('No picture', PIC.x + PIC.w / 2, PIC.y + PIC.h / 2, 24, '#8a95a6', { align: 'center' });
-    }
-    return cv;
+/** The part of the table that stands still. */
+function panel(cv, x, y) {
+    cv.roundRect(x, y, W, H, 24, '#0b111cf2');
+    cv.strokeRoundRect(x + 1, y + 1, W - 2, H - 2, 23, 2, '#81c4ff66');
+    cv.text('Live prices', x + 32, y + 34, 24, TEXT, { font: 'bold' });
+    cv.text('Today', x + W - 32, y + 34, 20, DIM, { align: 'right' });
+    for (let i = 0; i < ROWS; i++) cv.fillRect(x + 24, y + HEAD + i * ROW, W - 48, 1, '#ffffff1f');
 }
-function needle() {
-    const cv = new Canvas(NEEDLE, NEEDLE), c = NEEDLE / 2;
-    cv.line(c, c + 14, c, c - 88, 6, '#ff5a5f');
-    cv.circle(c, c, 12, '#f4f7fb');
-    return cv;
+/** s = { text, ok, beat }: the dot changes with every answer, so a table that stopped is seen at once. */
+function status(cv, x, y, s) {
+    cv.circle(x + 12, y + 23, 7, !s.ok ? '#ffb020' : s.beat ? UP : '#3ecf6b66');
+    cv.text(s.text, x + 28, y + 31, 20, s.ok ? DIM : '#ffb020');
 }
+/** r = { name, price, change (%), moved (1, -1 just after a new price, else 0) } */
+function line(cv, x, y, r) {
+    const tone = r.change > 0 ? UP : r.change < 0 ? DOWN : DIM;
+    if (r.moved) cv.roundRect(x + 16, y + 3, W - 32, ROW - 5, 6, r.moved > 0 ? '#3ecf6b38' : '#ff5a5f38');
+    cv.text(r.name, x + 32, y + 30, 26, TEXT);
+    cv.text(r.price, x + 520, y + 31, 28, TEXT, { align: 'right', font: 'bold' });
+    if (r.change === null) return;
+    if (r.change) { const a = x + 556, b = y + 28; cv.fill(r.change > 0 ? [[a, b], [a + 16, b], [a + 8, b - 14]] : [[a, b - 14], [a + 16, b - 14], [a + 8, b]], tone); }
+    cv.text((r.change > 0 ? '+' : '') + r.change.toFixed(2) + ' %', x + W - 32, y + 30, 26, tone, { align: 'right' });
+}
+/** The whole table, for the preview. */
+function table(cv, x, y, data) {
+    panel(cv, x, y); status(cv, x + STATUS.x, y + STATUS.y, data.status);
+    data.rows.forEach((r, i) => line(cv, x, y + HEAD + i * ROW, r));
+}
+const STATUS = { x: 190, y: 2, w: 360, h: 44 };
 
 class Cluster {
-    constructor(log, make) { this.log = log; this.make = make || (() => new ClusterRender('cm_hello_world')); this.cr = null; this.state = 'off'; this.shown = false; }
+    constructor(log, make) { this.log = log; this.make = make || (() => new ClusterRender('cm_hello_world')); this.cr = null; this.kind = null; this.state = 'off'; this.shown = false; }
     get on() { return !!this.cr; }
-    start(cardCanvas) {
+    /** 'table', or 'picture' with pic = { w, h, data } (RGBA) */
+    start(kind, pic) {
         if (this.cr) return;
         const cr = this.cr = this.make();
-        this.state = 'connecting'; this.shown = false; this.rpm = null; this.num = null; this.t0 = Date.now(); this.sent = 0;
+        this.state = 'connecting'; this.shown = false; this.kind = kind; this.t0 = Date.now(); this.lines = null; this.sent = [];
         cr.on('ready', () => {
             if (this.cr !== cr) return;
             const m = /(?:^|,)map:(\d+)x(\d+)/.exec(cr.targets || '');
             if (!m) { this.state = 'this car has no map area on the cluster'; return; }
             this.state = 'waiting for the cluster';
-            if (this.back) return;                 // a new connection: the client sends its layers again itself
-            const x = Math.round((m[1] - W) / 2), y = Math.round((m[2] - H) / 2);
+            if (this.lines) return;                // a new connection: the client sends its layers again itself
             // contend: in place of BMW's map; guide_hold 0: BMW's turn directions stay visible
-            const layer = (z, cv, at) => { const ref = cr.image(Object.assign({ target: 'map', klass: 'content', z, iw: cv.w, ih: cv.h, w: cv.w, h: cv.h, contend: 1, guide_hold: 0, sampling: 'bilinear' }, at)); cr.pixels(ref, null, bytes(cv)); return ref; };
-            this.back = layer(0, cardCanvas, { x, y });
-            this.pin = layer(1, needle(), { x: x + CX - NEEDLE / 2, y: y + CY - NEEDLE / 2, rotate: angle(0) });
-            this.label = layer(2, new Canvas(NUM.w, NUM.h), { x: x + NUM.x, y: y + NUM.y });
+            const layer = (z, w, h, px, at) => { const ref = cr.image(Object.assign({ target: 'map', klass: 'content', z, iw: w, ih: h, w, h, contend: 1, guide_hold: 0, sampling: 'bilinear' }, at)); cr.pixels(ref, null, px); return ref; };
+            if (kind === 'picture') { layer(0, pic.w, pic.h, pic.data, { x: 0, y: 0, w: Number(m[1]), h: Number(m[2]) }); this.lines = []; return; }
+            const x = Math.round((m[1] - W) / 2), y = Math.round((m[2] - H) / 2), back = new Canvas(W, H);
+            const empty = (w, h, at) => ({ w, h, ref: layer(1, w, h, bytes(new Canvas(w, h)), at) });
+            panel(back, 0, 0); layer(0, W, H, bytes(back), { x, y });
+            this.lines = [empty(STATUS.w, STATUS.h, { x: x + STATUS.x, y: y + STATUS.y })];
+            for (let i = 0; i < ROWS; i++) this.lines.push(empty(W, ROW, { x, y: y + HEAD + i * ROW }));
         });
         cr.on('target', (name, state, holder) => {
             if (this.cr !== cr || name !== 'map') return;
@@ -85,21 +89,25 @@ class Cluster {
         cr.on('disconnected', () => { if (this.cr === cr) { this.shown = false; this.state = 'connection lost, trying again'; } });
         cr.connect();
     }
-    /** The needle and the number, at most ten times a second and only when they changed. */
-    update(rpm) {
-        const cr = this.cr, now = Date.now();
+    /** data = { status, rows } of the table (null for the picture): sends the lines that changed. */
+    update(data) {
+        const cr = this.cr;
         if (!cr) return;
-        if (!cr.ready) { if (this.state === 'connecting' && now - this.t0 > 3000) this.state = 'Cluster renderer not found. Install it from the Store.'; return; }
-        if (!this.back || now - this.sent < 100) return;
-        if (this.rpm === null || Math.abs(rpm - this.rpm) > 15) { this.rpm = rpm; this.sent = now; cr.set(this.pin, { rotate: Math.round(angle(rpm) * 10) / 10 }); }
-        const n = String(Math.round(rpm / 50) * 50);
-        if (n !== this.num) { this.num = n; const cv = new Canvas(NUM.w, NUM.h); cv.text(n, NUM.w / 2, 38, 36, '#f4f7fb', { align: 'center', font: 'num' }); cr.pixels(this.label, null, bytes(cv)); }
+        if (!cr.ready) { if (this.state === 'connecting' && Date.now() - this.t0 > 3000) this.state = 'Cluster renderer not found. Install it from the Store.'; return; }
+        if (!this.lines || this.kind !== 'table') return;
+        [data.status].concat(data.rows).forEach((v, i) => {
+            const l = this.lines[i], key = JSON.stringify(v);
+            if (!l || this.sent[i] === key) return;
+            const cv = new Canvas(l.w, l.h);
+            if (i) line(cv, 0, 0, v); else status(cv, 0, 0, v);
+            if (cr.pixels(l.ref, null, bytes(cv))) this.sent[i] = key;
+        });
     }
     stop(why) {
         if (!this.cr) return;
         const cr = this.cr;
-        this.cr = null; this.back = 0; this.shown = false; this.state = why || 'off';
+        this.cr = null; this.kind = null; this.lines = null; this.shown = false; this.state = why || 'off';
         cr.close();                                // the service takes the layers away with the connection
     }
 }
-module.exports = { Cluster, card, angle, W, H, CX, CY };
+module.exports = { Cluster, table, shrink, W, H, ROWS };
