@@ -66,6 +66,24 @@ mgu.run({
             const open = m.list.filter((d) => d.open).length;
             set('mic', open ? null : false, m.list.length + ' inputs, ' + open + ' open to the app, recorder ' + (m.tool ? 'yes' : 'no'));
         });
+        // which input is in use, looked at once a second while watched: also behind the car's own phone screen
+        const WATCH_MS = 15 * 60000, seenMics = {};
+        let micsNow = [], watchUntil = 0;
+        const lookAtMics = () => {
+            micsNow = probe.inputs();
+            micsNow.forEach((d) => {
+                const s = seenMics[d.dev] = seenMics[d.dev] || { active: null, uses: 0, format: null, at: 0 };
+                if (d.active && !s.active) { s.uses++; log.info('input ' + d.dev + ' ' + d.name + ' in use: ' + d.format); } else if (s.active && !d.active) log.info('input ' + d.dev + ' free again');
+                if (d.active) { s.format = d.format; s.at = Date.now(); }
+                s.active = d.active;
+            });
+        };
+        const watchMics = () => { watchUntil = watchUntil > Date.now() ? 0 : Date.now() + WATCH_MS; if (watchUntil) { Object.keys(seenMics).forEach((k) => delete seenMics[k]); lookAtMics(); } };
+        setInterval(() => { if (watchUntil > Date.now()) lookAtMics(); }, 1000);
+        const micLine = () => {
+            const t = probe.soundTools();
+            return 'Mics: ' + micsNow.map((d) => { const s = seenMics[d.dev]; return d.dev + ' ' + d.name + ' [' + d.access + '] ' + (d.active === null ? 'state unknown' : s.uses ? 'used ' + s.uses + 'x ' + s.format : 'not used'); }).join(', ') + '; alsa ' + (t.alsa ? 'yes' : 'no') + ', python ' + (t.python ? 'yes' : 'no');
+        };
         const catalog = run('catalog', async () => {
             const c = probe.interfaces(path.join(ctx.dataDir, 'audio-interfaces.json'));
             services = c.names.map((n) => n.split('.').pop());
@@ -173,8 +191,8 @@ mgu.run({
             'Live data: ' + recorder.count + ' samples, ' + Math.ceil(recorder.bytes() / 1024) + ' KB' + (recorder.error ? ', ' + recorder.error : ''),
             'Inputs: ' + (Inputs.LIST.filter((i) => inputs.seen[i[0]]).map((i) => i[1]).join(', ') || '-'),
             (() => { const s = probe.system(); return 'System: node ' + s.node + ', user ' + s.user + ', groups ' + s.groups.join(' ') + ', memory ' + s.app + '/' + s.free + '/' + s.total + ' MB'; })(),
-            gpsNames.length ? 'GPS: ' + gpsNames.join('; ') : [],
-            mics.length ? 'Mics: ' + mics.join(', ') : [], services.length ? 'Services: ' + services.join(' ') : []);
+            micsNow.length ? micLine() : mics.length ? 'Mics: ' + mics.join(', ') : [],
+            gpsNames.length ? 'GPS: ' + gpsNames.join('; ') : [], services.length ? 'Services: ' + services.join(' ') : []);
 
         /* ---------- drawing ---------- */
         const resultLine = (cv, t, id, x, y) => {
@@ -243,8 +261,16 @@ mgu.run({
                 btn(cv, t, 380, 80, 300, 'Find audio services', catalog, 'catalog');
                 resultLine(cv, t, 'mic', 60, 210);
                 resultLine(cv, t, 'catalog', 60, 266);
-                cv.text('This only looks at what the car offers. Nothing is recorded.', 60, 350, 26, t.dim);
-                cv.text('Live sound comes once we know which microphone an app may use.', 60, 390, 26, t.dim);
+                const on = watchUntil > Date.now(), left = Math.ceil((watchUntil - Date.now()) / 60000);
+                btn(cv, t, 700, 80, 300, on ? 'Stop watching' : 'Watch inputs', watchMics, 'watch', on);
+                cv.text(on ? 'Now make a phone call through the car, then come back here. ' + left + ' min left.' : micsNow.length ? 'Results are on the Report page.' : 'Watch inputs shows which microphone the car uses. Nothing is recorded.', 60, 330, 26, on ? t.text : t.dim);
+                micsNow.slice(0, 4).forEach((d, i) => {
+                    const y = 382 + i * 38, s = seenMics[d.dev];
+                    cv.circle(70, y - 8, 9, d.active ? '#3ecf6b' : s.uses ? t.warn : t.dim);
+                    cv.text(d.name.slice(0, 34), 94, y, 24, t.text);
+                    cv.text(d.dev, 620, y, 22, t.dim);
+                    cv.text(d.active === null ? 'State not visible to the app' : d.active ? 'In use now, ' + s.format : s.uses ? 'Was in use ' + s.uses + (s.uses > 1 ? ' times, ' : ' time, ') + s.format : 'Not used', 800, y, 24, d.active ? '#3ecf6b' : t.dim);
+                });
             },
             (cv, t) => {
                 btn(cv, t, 60, 80, 300, 'Test storage', storage, 'storage');

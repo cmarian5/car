@@ -26,6 +26,29 @@ function microphones(root) {
     return { list, tool };
 }
 
+/**
+ * What each recording device does now, from the sound system's own status files: [{ dev, name, active, format, access }].
+ * active: a program has it open; format as set by that program; access: the device file's owner, group and mode.
+ */
+function inputs(root) {
+    const base = root || '/';
+    return (microphones(root).list || []).map((d) => {
+        const m = /C(\d+)D(\d+)c/.exec(d.dev), dir = path.join(base, 'proc/asound/card' + m[1], 'pcm' + m[2] + 'c');
+        let subs = [], access = '?';
+        try { subs = fs.readdirSync(dir).filter((n) => /^sub\d+$/.test(n)).sort(); } catch (e) { /* not visible */ }
+        try { const s = fs.statSync(path.join(base, 'dev/snd', d.dev)); access = s.uid + ':' + s.gid + ' ' + (s.mode & 0o777).toString(8); } catch (e) { /* not visible */ }
+        const texts = subs.map((s) => ({ status: read(path.join(dir, s, 'status')), hw: read(path.join(dir, s, 'hw_params')) })), known = texts.filter((t) => t.status !== null);
+        const used = known.find((t) => !/^closed/.test(t.status)), get = (k) => { const r = new RegExp('^' + k + ':\\s*(\\S+)', 'm').exec((used && used.hw) || ''); return r ? r[1] : '?'; };
+        return { dev: d.dev, name: d.name, access, active: known.length ? !!used : null, format: used ? get('format') + ' ' + get('channels') + ' ch ' + get('rate') + ' Hz' : null };
+    });
+}
+
+/** What a small recording service could use on this unit. */
+function soundTools(root) {
+    const base = root || '/', has = (f) => fs.existsSync(path.join(base, f));
+    return { alsa: ['usr/lib/libasound.so.2', 'usr/lib64/libasound.so.2', 'lib/libasound.so.2', 'usr/lib/x86_64-linux-gnu/libasound.so.2'].some(has), python: has('var/opt/mgu-python/current') };
+}
+
 /** The unit's audio, media player and speech interfaces with their methods; saved to `out` in full. */
 function interfaces(out, file) {
     const text = read(file || CATALOG);
@@ -124,4 +147,4 @@ function system() {
     };
 }
 
-module.exports = { microphones, interfaces, places, storage, internet, api, apiGet, apiPost, system };
+module.exports = { microphones, inputs, soundTools, interfaces, places, storage, internet, api, apiGet, apiPost, system };

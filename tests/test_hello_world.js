@@ -73,6 +73,15 @@ const tests = {
         fs.writeFileSync(path.join(r, 'dev/snd/pcmC0D2c'), '');
         assert.deepStrictEqual(probe.microphones(r), { tool: false, list: [{ dev: 'pcmC0D2c', name: 'Mic In', open: true }, { dev: 'pcmC1D0c', name: 'Both', open: false }] });
     },
+    'inputs: which one is in use': () => {
+        const r = path.join(tmp, 'root2'), d = (p) => p.split('/').reduce((a, n) => { const f = path.join(a, n); if (!fs.existsSync(f)) fs.mkdirSync(f); return f; }, r), w = (p, t) => { d(path.posix.dirname(p)); fs.writeFileSync(path.join(r, p), t); };
+        fs.mkdirSync(r);
+        w('proc/asound/pcm', '00-02: Mic In : Mic : capture 1\n00-05: Tuner : T : capture 2\n01-00: Hidden : H : capture 1\n');
+        w('proc/asound/card0/pcm2c/sub0/status', 'state: RUNNING\nowner_pid   : 812\n'); w('proc/asound/card0/pcm2c/sub0/hw_params', 'access: RW_INTERLEAVED\nformat: S16_LE\nsubformat: STD\nchannels: 1\nrate: 16000 (16000/1)\n');
+        ['0', '1'].forEach((n) => { w('proc/asound/card0/pcm5c/sub' + n + '/status', 'closed\n'); w('proc/asound/card0/pcm5c/sub' + n + '/hw_params', 'closed\n'); });
+        assert.deepStrictEqual(probe.inputs(r).map((x) => [x.dev, x.name, x.active, x.format]), [['pcmC0D2c', 'Mic In', true, 'S16_LE 1 ch 16000 Hz'], ['pcmC0D5c', 'Tuner', false, null], ['pcmC1D0c', 'Hidden', null, null]]);
+        assert.deepStrictEqual([probe.inputs(path.join(tmp, 'none')), probe.soundTools(r)], [[], { alsa: false, python: false }]);
+    },
     'places: services that may know the car position': () => {
         const f = path.join(tmp, 'places.json'), out = path.join(tmp, 'places-out.json');
         fs.writeFileSync(f, JSON.stringify({ interfaces: { 'a.navigation.Route': { fields: { state: {} }, events: [{ name: 'turn' }] }, 'a.vehicle.CDS': { fields: { statusGPSPosition: {}, rpm: {} } }, 'a.SeatPosition': { fields: { position: {} } }, 'a.Player': { methods: { setCurrentItemPosition: {} } } } }));

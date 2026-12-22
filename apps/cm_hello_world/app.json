@@ -2,7 +2,7 @@
   "id": "cm_hello_world",
   "title": "Hello World",
   "description": "Test app: live car data recorded once a second, live market prices, and tests for buttons, touch, sound, microphone, storage, internet, web APIs, pictures, live cameras and web pages, and the instrument cluster",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "vendor": "custom",
   "loggingId": "OAH1",
   "iconGlyph": "HI",
